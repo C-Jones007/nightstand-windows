@@ -1,0 +1,626 @@
+// Settings: accounts, library, similar songs, sound, sleep & alarm, night mode, colours, skins,
+// clock, about. All values live in the SettingsState global (filled from Rust).
+
+import { Theme, Icons, Icon, FlatButton, Bar } from "theme.slint";
+
+export struct ScheduleView {
+    on: bool,
+    hour: string,
+    minute: string,
+    days: int,
+    fade: string,
+    next: string,
+    playlist: string,
+}
+
+export struct NightView {
+    on: bool,
+    start: string,
+    end: string,
+    level: int,
+    fade: string,
+}
+
+export struct SwatchView {
+    key: string,
+    label: string,
+    info: string,
+    bg: color,
+    surface: color,
+    accent: color,
+    muted: color,
+    selected: bool,
+}
+
+export global SettingsState {
+    in property <bool> yt-signed-in;
+    in property <bool> sp-signed-in;
+    in property <string> library-text;
+    in property <string> last-sync;
+    in property <string> status;
+    in property <bool> syncing;
+    in property <int> similar;
+    in property <bool> leveler;
+    in property <int> crossfade;
+    in property <bool> play-after-close;
+    in property <bool> start-with-windows;
+    in property <bool> use-24h;
+    in property <ScheduleView> sleep;
+    in property <ScheduleView> alarm;
+    in property <string> sleep-summary;
+    in property <bool> sleep-or-alarm-on;
+    in property <NightView> night;
+    in property <[SwatchView]> themes;
+    in property <[SwatchView]> skins;
+    in property <string> skin-label;
+    in property <string> version;
+    in property <string> update-message;
+    in property <bool> checking;
+    callback sign-in(bool);
+    callback sign-out(bool);
+    callback sync();
+    callback shuffle();
+    callback set-similar(int);
+    callback set-leveler(bool);
+    callback set-crossfade(int);
+    callback set-play-after-close(bool);
+    callback set-start-with-windows(bool);
+    callback set-24h(bool);
+    // alarm?, what ("on", "hour", "minute", "day", "fade", "playlist"), value (on/off, step or day index)
+    callback schedule(bool, string, int);
+    // what ("on", "start", "end", "level", "fade"), value
+    callback night-change(string, int);
+    callback pick-theme(string);
+    callback pick-skin(string);
+    callback check-updates();
+}
+
+component SectionTitle inherits VerticalLayout {
+    in property <string> text;
+    padding-top: 18px;
+    Text {
+        text: root.text;
+        color: Theme.accent;
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 1px;
+    }
+}
+
+component Info inherits Text {
+    color: Theme.muted;
+    font-size: 13px;
+    wrap: word-wrap;
+}
+
+component Big inherits Text {
+    color: Theme.text;
+    font-size: 16px;
+    wrap: word-wrap;
+}
+
+export component Switch inherits Rectangle {
+    in property <bool> on;
+    callback toggled(bool);
+    width: 46px;
+    height: 26px;
+    border-radius: 13px;
+    background: on ? Theme.accent : Theme.surface;
+    border-width: on ? 0px : 1px;
+    border-color: Theme.muted.with-alpha(0.5);
+    Rectangle {
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        x: on ? parent.width - 22px : 4px;
+        background: on ? Theme.on-accent : Theme.muted;
+        animate x { duration: 120ms; }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { toggled(!on); }
+    }
+}
+
+component ToggleRow inherits VerticalLayout {
+    in property <string> label;
+    in property <string> info;
+    in property <bool> on;
+    callback toggled(bool);
+    spacing: 2px;
+    HorizontalLayout {
+        spacing: 12px;
+        Big {
+            text: label;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        VerticalLayout {
+            alignment: center;
+            Switch {
+                on: on;
+                toggled(v) => { root.toggled(v); }
+            }
+        }
+    }
+    if info != "": Info { text: info; }
+}
+
+component Chip inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    in property <length> pad: 14px;
+    in property <color> off-color: Theme.surface;
+    callback clicked();
+    height: 32px;
+    width: t.preferred-width + pad * 2;
+    border-radius: 16px;
+    background: on ? Theme.accent : ta.has-hover ? off-color.mix(Theme.text, 85%) : off-color;
+    t := Text {
+        text: root.text;
+        color: on ? Theme.on-accent : Theme.text;
+        font-size: 13.5px;
+        font-weight: on ? 700 : 400;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// - value + buttons around a value.
+component Stepper inherits HorizontalLayout {
+    in property <string> text;
+    in property <length> value-width: 70px;
+    callback step(int);
+    spacing: 4px;
+    alignment: start;
+    Chip {
+        text: "−";
+        pad: 12px;
+        off-color: Theme.bg;
+        clicked => { step(-1); }
+    }
+    Text {
+        text: root.text;
+        width: value-width;
+        color: Theme.text;
+        font-size: 15px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Chip {
+        text: "+";
+        pad: 12px;
+        off-color: Theme.bg;
+        clicked => { step(1); }
+    }
+}
+
+// A folded-away part: one line says what's set; click to open it.
+component Fold inherits VerticalLayout {
+    in property <string> title;
+    in property <string> summary;
+    in property <bool> highlight;
+    in-out property <bool> open: false;
+    spacing: 10px;
+    Rectangle {
+        border-radius: 14px;
+        background: ta.has-hover ? Theme.surface.mix(Theme.text, 92%) : Theme.surface;
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            padding-top: 11px;
+            padding-bottom: 11px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                Text {
+                    text: title;
+                    color: Theme.text;
+                    font-size: 16px;
+                    font-weight: 600;
+                }
+                Text {
+                    text: summary;
+                    color: highlight ? Theme.accent : Theme.muted;
+                    font-size: 13px;
+                    overflow: elide;
+                }
+            }
+            Icon {
+                text: open ? "\u{E70E}" : "\u{E70D}";
+                color: Theme.muted;
+                font-size: 14px;
+            }
+        }
+        ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { open = !open; }
+        }
+    }
+}
+
+component Swatch inherits Rectangle {
+    in property <SwatchView> s;
+    in property <length> size: 52px;
+    width: size;
+    height: size;
+    border-radius: size / 2;
+    background: s.bg;
+    border-width: 1px;
+    border-color: s.muted.with-alpha(0.6);
+    Rectangle {
+        width: size * 0.64;
+        height: size * 0.64;
+        border-radius: size * 0.32;
+        background: s.surface;
+        Rectangle {
+            width: size * 0.36;
+            height: size * 0.36;
+            border-radius: size * 0.18;
+            background: s.accent;
+        }
+    }
+}
+
+component ScheduleCard inherits Rectangle {
+    in property <string> title;
+    in property <string> info;
+    in property <ScheduleView> s;
+    in property <bool> is-alarm;
+    border-radius: 14px;
+    background: Theme.surface;
+    property <[string]> day-names: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    VerticalLayout {
+        padding: 16px;
+        padding-top: 12px;
+        spacing: 8px;
+        ToggleRow {
+            label: title;
+            info: info;
+            on: s.on;
+            toggled(v) => { SettingsState.schedule(is-alarm, "on", v ? 1 : 0); }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            Stepper {
+                text: s.hour;
+                value-width: 34px;
+                step(d) => { SettingsState.schedule(is-alarm, "hour", d); }
+            }
+            Text {
+                text: ":";
+                color: Theme.text;
+                font-size: 20px;
+                vertical-alignment: center;
+            }
+            Stepper {
+                text: s.minute;
+                value-width: 34px;
+                step(d) => { SettingsState.schedule(is-alarm, "minute", d); }
+            }
+            Text {
+                text: s.next;
+                color: Theme.accent;
+                font-size: 13px;
+                vertical-alignment: center;
+            }
+        }
+        Info { text: "Days (none = just once)"; font-size: 12px; }
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            for d[i] in day-names: Chip {
+                text: d;
+                pad: 10px;
+                off-color: Theme.bg;
+                on: Math.mod(Math.floor(s.days / Math.pow(2, i)), 2) == 1;
+                clicked => { SettingsState.schedule(is-alarm, "day", i); }
+            }
+        }
+        Info { text: is-alarm ? "Fade in over" : "Fade out over"; font-size: 12px; }
+        Stepper {
+            text: s.fade;
+            value-width: 80px;
+            step(d) => { SettingsState.schedule(is-alarm, "fade", d); }
+        }
+        if is-alarm: Info { text: "Play"; font-size: 12px; }
+        if is-alarm: Stepper {
+            text: s.playlist;
+            value-width: 260px;
+            step(d) => { SettingsState.schedule(true, "playlist", d); }
+        }
+    }
+}
+
+export component SettingsPage inherits Rectangle {
+    background: Theme.bg;
+    Flickable {
+        content-height: page.preferred-height;
+        page := HorizontalLayout {
+            alignment: center;
+            padding-left: 28px;
+            padding-right: 28px;
+            VerticalLayout {
+                width: min(760px, root.width - 56px);
+                padding-top: 22px;
+                padding-bottom: 40px;
+                spacing: 10px;
+                Text {
+                    text: "Settings";
+                    color: Theme.text;
+                    font-size: 26px;
+                    font-weight: 700;
+                }
+
+                // ---- Accounts
+                SectionTitle { text: "ACCOUNTS"; }
+                for a in [{ name: "YouTube Music", sp: false }, { name: "Spotify", sp: true }]: HorizontalLayout {
+                    property <bool> signed: a.sp ? SettingsState.sp-signed-in : SettingsState.yt-signed-in;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        Big { text: a.name; }
+                        Text {
+                            text: signed ? "Signed in" : "Not signed in";
+                            color: signed ? Theme.accent : Theme.muted;
+                            font-size: 13px;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        FlatButton {
+                            text: signed ? "Sign out" : "Sign in";
+                            accent: !signed;
+                            clicked => {
+                                if (signed) { SettingsState.sign-out(a.sp); } else { SettingsState.sign-in(a.sp); }
+                            }
+                        }
+                    }
+                }
+
+                // ---- Library
+                SectionTitle { text: "LIBRARY"; }
+                Big { text: SettingsState.library-text; }
+                if SettingsState.last-sync != "": Info { text: SettingsState.last-sync; }
+                if SettingsState.status != "": Info { text: SettingsState.status; }
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: start;
+                    FlatButton {
+                        text: SettingsState.syncing ? "Syncing…" : "Sync now";
+                        accent: true;
+                        enabled: !SettingsState.syncing;
+                        clicked => { SettingsState.sync(); }
+                    }
+                    FlatButton {
+                        text: "Shuffle my library";
+                        clicked => { SettingsState.shuffle(); }
+                    }
+                }
+
+                // ---- Similar songs
+                SectionTitle { text: "SIMILAR SONGS"; }
+                Info { text: "Mix in songs like the ones you've liked, from YouTube Music."; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    for l[i] in ["Only my songs", "Some", "Lots"]: Chip {
+                        text: l;
+                        on: SettingsState.similar == i;
+                        clicked => { SettingsState.set-similar(i); }
+                    }
+                }
+
+                // ---- Sound
+                SectionTitle { text: "SOUND"; }
+                ToggleRow {
+                    label: "Volume leveler";
+                    info: "Keeps every song at about the same loudness. Music videos play with the album song's sound when YouTube Music has it.";
+                    on: SettingsState.leveler;
+                    toggled(v) => { SettingsState.set-leveler(v); }
+                }
+                HorizontalLayout {
+                    padding-top: 6px;
+                    Big { text: "Crossfade"; horizontal-stretch: 1; }
+                    Text {
+                        text: SettingsState.crossfade == 0 ? "Off" : SettingsState.crossfade + " s";
+                        color: Theme.accent;
+                        font-size: 16px;
+                        font-weight: 600;
+                    }
+                }
+                Bar {
+                    value: SettingsState.crossfade / 12;
+                    moved(v) => { SettingsState.set-crossfade(Math.round(v * 12)); }
+                    released(v) => { SettingsState.set-crossfade(Math.round(v * 12)); }
+                }
+                Info { text: "Fades the next song in while the old one fades out, at the end of a song and when you skip."; }
+                ToggleRow {
+                    label: "Keep playing after closing the window";
+                    info: "On: closing the window keeps the music playing; open it again from the icon by the clock in the taskbar. Off: closing the window quits.";
+                    on: SettingsState.play-after-close;
+                    toggled(v) => { SettingsState.set-play-after-close(v); }
+                }
+                ToggleRow {
+                    label: "Start with Windows";
+                    info: "Starts quietly in the taskbar corner when you sign in to Windows, so the widget, sleep timer and alarm work.";
+                    on: SettingsState.start-with-windows;
+                    toggled(v) => { SettingsState.set-start-with-windows(v); }
+                }
+
+                // ---- Sleep & alarm
+                SectionTitle { text: "SLEEP & ALARM"; }
+                sleep-fold := Fold {
+                    title: "Sleep timer & alarm";
+                    summary: SettingsState.sleep-summary;
+                    highlight: SettingsState.sleep-or-alarm-on;
+                }
+                if sleep-fold.open: ScheduleCard {
+                    title: "Sleep timer";
+                    info: "Fades the music out and stops it at this time.";
+                    s: SettingsState.sleep;
+                    is-alarm: false;
+                }
+                if sleep-fold.open: ScheduleCard {
+                    title: "Alarm";
+                    info: "Starts the music quietly at this time and fades it up. The computer must be on (not asleep) and Nightstand running.";
+                    s: SettingsState.alarm;
+                    is-alarm: true;
+                }
+
+                // ---- Night mode
+                SectionTitle { text: "NIGHT MODE"; }
+                night-fold := Fold {
+                    title: "Dim the window at night";
+                    summary: SettingsState.night.on ? "On · " + SettingsState.night.level + "% at night" : "Off";
+                    highlight: SettingsState.night.on;
+                }
+                if night-fold.open: Rectangle {
+                        border-radius: 14px;
+                        background: Theme.surface;
+                        VerticalLayout {
+                            padding: 16px;
+                            padding-top: 12px;
+                            spacing: 8px;
+                            ToggleRow {
+                                label: "Night mode";
+                                info: "From the start time the window slowly dims, stays dim through the night, and is back to normal at the end time. Only this app is dimmed.";
+                                on: SettingsState.night.on;
+                                toggled(v) => { SettingsState.night-change("on", v ? 1 : 0); }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Big { text: "From"; vertical-alignment: center; }
+                                Stepper {
+                                    text: SettingsState.night.start;
+                                    value-width: 56px;
+                                    step(d) => { SettingsState.night-change("start", d); }
+                                }
+                                Big { text: "to"; vertical-alignment: center; }
+                                Stepper {
+                                    text: SettingsState.night.end;
+                                    value-width: 56px;
+                                    step(d) => { SettingsState.night-change("end", d); }
+                                }
+                            }
+                            Info { text: "Darkness at night: " + SettingsState.night.level + "% brightness"; font-size: 12px; }
+                            Bar {
+                                value: (SettingsState.night.level - 5) / 75;
+                                moved(v) => { SettingsState.night-change("level", 5 + Math.round(v * 15) * 5); }
+                                released(v) => { SettingsState.night-change("level", 5 + Math.round(v * 15) * 5); }
+                            }
+                            Info { text: "Fade-in time"; font-size: 12px; }
+                            Stepper {
+                                text: SettingsState.night.fade;
+                                value-width: 80px;
+                                step(d) => { SettingsState.night-change("fade", d); }
+                            }
+                        }
+                    }
+
+                // ---- Colours
+                SectionTitle { text: "COLOURS"; }
+                Info { text: "The colours for the whole app: Settings, search, the clock area and the icon. A skin keeps its own colours on the song side."; }
+                HorizontalLayout {
+                    spacing: 14px;
+                    alignment: start;
+                    for t in SettingsState.themes: VerticalLayout {
+                        spacing: 4px;
+                        Rectangle {
+                            width: 60px;
+                            height: 60px;
+                            border-radius: 30px;
+                            border-width: t.selected ? 3px : 0px;
+                            border-color: Theme.accent;
+                            Swatch { s: t; }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { SettingsState.pick-theme(t.key); }
+                            }
+                        }
+                        Text {
+                            text: t.label;
+                            color: t.selected ? Theme.text : Theme.muted;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+
+                // ---- Skins
+                SectionTitle { text: "SKINS"; }
+                Info { text: "A skin changes how the song side of the player looks, with its own colours."; }
+                skin-fold := Fold {
+                    title: "Skin: " + SettingsState.skin-label;
+                    summary: "Click to choose a skin";
+                    highlight: SettingsState.skin-label != "None";
+                }
+                if skin-fold.open: VerticalLayout {
+                    for s in SettingsState.skins: Rectangle {
+                        border-radius: 12px;
+                        background: s.selected ? Theme.accent.with-alpha(0.14) : sta.has-hover ? Theme.surface : transparent;
+                        HorizontalLayout {
+                            padding: 10px;
+                            spacing: 12px;
+                            Swatch { s: s; size: 44px; }
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 1;
+                                Text {
+                                    text: s.label;
+                                    color: Theme.text;
+                                    font-size: 15px;
+                                    font-weight: s.selected ? 700 : 400;
+                                }
+                                Text {
+                                    text: s.info;
+                                    color: Theme.muted;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            if s.selected: Icon {
+                                text: "\u{E73E}";
+                                color: Theme.accent;
+                                font-size: 16px;
+                            }
+                        }
+                        sta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { SettingsState.pick-skin(s.key); }
+                        }
+                    }
+                }
+
+                // ---- Clock
+                SectionTitle { text: "CLOCK"; }
+                ToggleRow {
+                    label: "24-hour clock";
+                    info: "While music plays, the clock fills the window after 2 minutes without using the computer. Click or press Esc to bring the controls back. F11 = full-screen clock.";
+                    on: SettingsState.use-24h;
+                    toggled(v) => { SettingsState.set-24h(v); }
+                }
+
+                // ---- About
+                SectionTitle { text: "ABOUT"; }
+                Big { text: "Nightstand Player " + SettingsState.version + " for Windows"; }
+                Info { text: "Updates come from github.com/C-Jones007/nightstand-player-releases"; }
+                HorizontalLayout {
+                    alignment: start;
+                    FlatButton {
+                        text: SettingsState.checking ? "Checking…" : "Check for updates";
+                        accent: true;
+                        enabled: !SettingsState.checking;
+                        clicked => { SettingsState.check-updates(); }
+                    }
+                }
+                if SettingsState.update-message != "": Info { text: SettingsState.update-message; }
+            }
+        }
+    }
+}

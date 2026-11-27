@@ -7,3 +7,6 @@ pub mod ytmusic;
 pub mod spotify;
 pub mod engine;
 pub mod prop;
+pub mod schedules;
+pub mod startup;
+pub mod updates;

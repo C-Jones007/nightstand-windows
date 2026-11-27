@@ -2,6 +2,7 @@
 
 pub mod look;
 mod search;
+pub mod settings;
 
 use crate::audio::player::{player, NowState};
 use crate::core::engine::engine;
@@ -95,6 +96,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
     look::apply(&ui.global::<Theme>(), &engine().theme.get());
     wire(&ui);
     search::wire(&ui);
+    settings::wire(&ui);
+    night(&ui);
     watch(&ui);
     ui.set_volume(player().volume() as f32);
     ui.run()
@@ -425,4 +428,30 @@ fn from_label(t: &Track) -> String {
         (Source::Spotify, None) => "Liked on Spotify".into(),
         _ => "Liked on YouTube Music".into(),
     }
+}
+
+/// Night mode dimming and the alarm (shows the player when it rings).
+fn night(ui: &AppWindow) {
+    use crate::core::schedules::schedules;
+    let s = schedules();
+    s.start();
+    let w = ui.as_weak();
+    s.brightness.watch(move |b| {
+        let (w, b) = (w.clone(), *b as f32);
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = w.upgrade() {
+                ui.set_brightness(b);
+            }
+        });
+    });
+    let w = ui.as_weak();
+    s.ringing.on_change(move |_| {
+        let w = w.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = w.upgrade() {
+                ui.set_page(0);
+                let _ = ui.show();
+            }
+        });
+    });
 }

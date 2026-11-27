@@ -3,7 +3,8 @@
 
 import { Theme, Icons, Icon, RoundButton, FlatButton, Bar } from "theme.slint";
 import { SearchPage, SearchRow } from "search.slint";
-export { Theme, SearchRow }
+import { SettingsPage, SettingsState, ScheduleView, NightView, SwatchView } from "settings.slint";
+export { Theme, SearchRow, SettingsState, ScheduleView, NightView, SwatchView }
 
 export struct SongRow {
     title: string,
@@ -167,6 +168,8 @@ export component AppWindow inherits Window {
 
     // 0 = Playing, 1 = Search, 2 = Settings, 3 = Clock
     in-out property <int> page: 0;
+    // Night mode: 1 = normal, lower = dimmer.
+    in property <float> brightness: 1;
     in property <string> song-title: "Nothing playing";
     in property <string> song-artist: "Press play to shuffle your library";
     in property <image> art;
@@ -409,8 +412,9 @@ export component AppWindow inherits Window {
                     back => { search-back(); }
                     play-page => { search-play-page(); }
                 }
-                if page >= 2: Text {
-                    text: page == 2 ? "Settings (coming next)" : "Clock (coming next)";
+                if page == 2: SettingsPage { }
+                if page == 3: Text {
+                    text: "Clock (coming next)";
                     color: Theme.muted;
                     font-size: 18px;
                 }
@@ -581,5 +585,11 @@ export component AppWindow inherits Window {
         rows: playlist-rows;
         picked(i) => { pick-playlist(i); }
         close => { menu-open = false; }
+    }
+    // Night mode: a dark layer over everything (lets clicks through).
+    Rectangle {
+        background: black;
+        opacity: 1 - brightness;
+        visible: brightness < 0.99;
     }
 }

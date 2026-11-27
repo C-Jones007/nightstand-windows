@@ -49,3 +49,27 @@ pub fn apply(t: &Theme<'_>, name: &str) {
     t.set_on_accent(c(p.on_accent));
     t.set_dark(p.dark);
 }
+
+/// A skin: id, name, what it is, and its own colours (None uses the theme's).
+pub struct SkinInfo {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub blurb: &'static str,
+    pub palette: Option<Palette>,
+}
+
+pub const SKINS: [SkinInfo; 5] = [
+    SkinInfo { id: "NONE", label: "None", blurb: "The normal player.", palette: None },
+    SkinInfo { id: "AMP", label: "Retro Amp", blurb: "A late-'90s desktop music player: grey panels, a green screen and dancing bars.", palette: Some(p("Retro Amp", 0xFF16161E, 0xFF23232F, 0xFF33334A, 0xFFDCDCE6, 0xFF8C8CA6, 0xFF2BE36B, 0xFF06140A, true)) },
+    SkinInfo { id: "WHEEL", label: "Click Wheel", blurb: "An old pocket music player. Scroll on the wheel to move through the song, click it to control the music.", palette: Some(p("Click Wheel", 0xFF141416, 0xFF1E1E21, 0xFF2C2C30, 0xFFEDEDF0, 0xFF9A9AA2, 0xFF5AA0F0, 0xFF0B1A2E, true)) },
+    SkinInfo { id: "VINYL", label: "Turntable", blurb: "A record player: the cover spins on the record and the arm follows the song.", palette: Some(p("Turntable", 0xFF150F0B, 0xFF21170F, 0xFF31231A, 0xFFF5E9DA, 0xFFBFA68E, 0xFFD9A441, 0xFF1A120D, true)) },
+    SkinInfo { id: "CHERRY", label: "Cherry Blossom", blurb: "A cherry tree at dusk. Pink blossoms frame the cover and petals drift down while music plays.", palette: Some(p("Cherry Blossom", 0xFF1C1320, 0xFF2A1B2E, 0xFF3A2639, 0xFFFFF0F5, 0xFFD9B3C6, 0xFFFF9EC4, 0xFF2A1020, true)) },
+];
+
+pub fn skin_label(id: &str) -> &'static str {
+    SKINS.iter().find(|s| s.id == id).map(|s| s.label).unwrap_or("None")
+}
+
+pub fn color(argb: u32) -> Color {
+    c(argb)
+}
