@@ -4,3 +4,4 @@ pub mod prefs;
 pub mod store;
 pub mod track;
 pub mod ytmusic;
+pub mod spotify;

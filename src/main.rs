@@ -32,7 +32,12 @@ fn self_test() {
         println!("first song id kind: {}", t.id().split(':').next().unwrap_or(""));
     }
     let http = reqwest::blocking::Client::builder().gzip(true).timeout(std::time::Duration::from_secs(30)).build().unwrap();
-    let yt = core::ytmusic::YtMusic::new(http, std::sync::Arc::new(prefs));
+    let prefs = std::sync::Arc::new(prefs);
+    let sp = core::spotify::Spotify::new(http.clone(), prefs.clone());
+    println!("spotify liked: {}", sp.liked_songs(2000).len());
+    println!("spotify playlists: {}", sp.playlists().len());
+    println!("spotify error: {:?}", sp.last_error.lock().unwrap());
+    let yt = core::ytmusic::YtMusic::new(http, prefs);
     let found = yt.search("coldplay viva la vida");
     println!("search: {} results, first kind {:?}", found.len(), found.first().map(|r| r.kind));
     if let Some(v) = lib.iter().find_map(|t| t.video_id.clone()) {
