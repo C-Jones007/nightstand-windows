@@ -1,11 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod audio;
 mod core;
 
 slint::include_modules!();
 
 fn main() -> Result<(), slint::PlatformError> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--playtest") {
+        play_test();
+        return Ok(());
+    }
     if args.first().map(String::as_str) == Some("--selftest") {
         self_test();
         return Ok(());
@@ -53,4 +58,25 @@ fn self_test() {
     if let Some(p) = e.playlists.get().iter().find(|p| p.from_spotify) { println!("spotify playlist songs: {}", e.playlist_tracks(p).len()); }
     if let Some(t) = e.library.get().iter().find(|t| t.video_id.is_none()) { let s = e.resolve(&t.id()); println!("spotify song resolved on YouTube: {}", s.is_some()); }
     core::log::i("SelfTest", "ok");
+}
+
+/// Plays your library for 45 seconds and prints what happens (titles and times only).
+fn play_test() {
+    let p = audio::player::player();
+    p.play();
+    for _ in 0..45 {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let n = p.now.get();
+        if n.is_playing && n.position_ms > 3000 && n.position_ms < 6000 && n.index == 0 { p.seek_to(n.duration_ms - 14000); }
+        println!(
+            "{} | playing={} buffering={} {}s/{}s [{}/{}]",
+            n.track.map(|t| t.title).unwrap_or_default(),
+            n.is_playing,
+            n.buffering,
+            n.position_ms / 1000,
+            n.duration_ms / 1000,
+            n.index + 1,
+            n.count
+        );
+    }
 }

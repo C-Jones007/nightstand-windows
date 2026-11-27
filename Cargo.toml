@@ -31,6 +31,8 @@ hex = "0.4.3"
 chrono = "0.4"
 hmac = "0.13"
 fastrand = "2.5.0"
+symphonia = { version = "0.5", default-features = false, features = ["aac", "isomp4", "mkv", "pcm", "mp3"] }
+cpal = "0.16"
 
 [build-dependencies]
 slint-build = "1"

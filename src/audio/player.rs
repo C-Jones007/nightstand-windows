@@ -1,0 +1,690 @@
+//! Plays the music. Port of the phone's PlaybackService and the C# Player: a queue of songs
+//! fetched only when they are about to play, similar songs mixed in, crossfade between two decks
+//! (equal-power curve), loudness leveling, sleep fade-out and alarm fade-in.
+
+use super::fetch;
+use super::output::{self, SharedMixer, Song};
+use crate::core::engine::{engine, is_online, shuffled, Engine};
+use crate::core::log;
+use crate::core::prop::Prop;
+use crate::core::track::{Source, Track};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+/// What the screen, tray and widget show.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct NowState {
+    pub track: Option<Track>,
+    pub is_playing: bool,
+    pub play_when_ready: bool,
+    pub buffering: bool,
+    pub position_ms: i64,
+    pub duration_ms: i64,
+    pub repeat_one: bool,
+    pub index: i32,
+    pub count: i32,
+}
+
+struct DeckInfo {
+    id: Option<String>,
+    /// Which load this deck is waiting for (newer loads win).
+    token: u64,
+    loading: bool,
+    /// This deck's share of a crossfade (1 = full).
+    xf: f64,
+}
+
+impl Default for DeckInfo {
+    fn default() -> Self {
+        DeckInfo { id: None, token: 0, loading: false, xf: 1.0 }
+    }
+}
+
+struct Inner {
+    queue: Vec<Track>,
+    index: i32,
+    active: usize,
+    decks: [DeckInfo; 2],
+    play_when_ready: bool,
+    repeat_one: bool,
+    errors_in_a_row: i32,
+    own_since_similar: i32,
+    /// Some(start, from deck, to deck, next index) while crossfading.
+    crossfade: Option<(Instant, usize, usize)>,
+    master: f64,
+    /// Sleep/alarm fade, 0 = silent … 1 = normal.
+    fade: f64,
+    fade_job: Option<(Instant, f64, f64, i64, bool)>,
+    pending_fade_in_ms: i64,
+}
+
+pub struct Player {
+    engine: Arc<Engine>,
+    mixer: SharedMixer,
+    inner: Mutex<Inner>,
+    tokens: AtomicU64,
+    pub now: Prop<NowState>,
+}
+
+static PLAYER: OnceLock<Arc<Player>> = OnceLock::new();
+
+pub fn player() -> &'static Arc<Player> {
+    PLAYER.get_or_init(|| {
+        let p = Arc::new(Player::new());
+        let me = p.clone();
+        std::thread::Builder::new().name("player-watch".into()).spawn(move || me.watch()).expect("player thread");
+        p
+    })
+}
+
+fn spawn(f: impl FnOnce() + Send + 'static) {
+    std::thread::spawn(f);
+}
+
+impl Player {
+    fn new() -> Self {
+        let engine = engine().clone();
+        let master = engine.prefs.volume();
+        let p = Player {
+            mixer: output::start(),
+            inner: Mutex::new(Inner {
+                queue: vec![],
+                index: -1,
+                active: 0,
+                decks: Default::default(),
+                play_when_ready: false,
+                repeat_one: false,
+                errors_in_a_row: 0,
+                own_since_similar: 0,
+                crossfade: None,
+                master,
+                fade: 1.0,
+                fade_job: None,
+                pending_fade_in_ms: 0,
+            }),
+            tokens: AtomicU64::new(1),
+            now: Prop::new(NowState::default()),
+            engine,
+        };
+        let e = p.engine.clone();
+        e.leveler.on_change(|_| player().apply_volumes());
+        p
+    }
+
+    // ---- Queue ---------------------------------------------------------------------------
+
+    pub fn queue(&self) -> Vec<Track> {
+        self.inner.lock().unwrap().queue.clone()
+    }
+    pub fn index(&self) -> i32 {
+        self.inner.lock().unwrap().index
+    }
+
+    /// Replaces the queue and starts playing at start.
+    pub fn set_queue(self: &Arc<Self>, tracks: Vec<Track>, start: usize, play: bool) {
+        for t in &tracks {
+            self.engine.remember(t);
+        }
+        let mut g = self.inner.lock().unwrap();
+        self.cancel_crossfade(&mut g);
+        g.queue = tracks;
+        g.repeat_one = false;
+        if g.queue.is_empty() {
+            g.index = -1;
+            let a = g.active;
+            self.stop_deck(&mut g, a);
+            drop(g);
+            self.publish();
+            return;
+        }
+        let i = start.min(g.queue.len() - 1);
+        self.load_at(g, i, play);
+    }
+
+    /// Plays a song right now, then carries on with the rest of the queue.
+    pub fn play_now_and_keep(self: &Arc<Self>, t: Track) {
+        self.engine.remember(&t);
+        let mut g = self.inner.lock().unwrap();
+        let at = ((g.index + 1).max(0) as usize).min(g.queue.len());
+        g.queue.insert(at, t);
+        self.cancel_crossfade(&mut g);
+        self.load_at(g, at, true);
+    }
+
+    /// Jumps to the song at i in the queue.
+    pub fn jump_to(self: &Arc<Self>, i: usize) {
+        let mut g = self.inner.lock().unwrap();
+        if i >= g.queue.len() {
+            return;
+        }
+        self.cancel_crossfade(&mut g);
+        g.repeat_one = false;
+        self.load_at(g, i, true);
+    }
+
+    pub fn add_to_queue(&self, more: Vec<Track>) {
+        for t in &more {
+            self.engine.remember(t);
+        }
+        self.inner.lock().unwrap().queue.extend(more);
+        self.publish();
+    }
+
+    fn load_at(self: &Arc<Self>, mut g: std::sync::MutexGuard<'_, Inner>, i: usize, play: bool) {
+        g.index = i as i32;
+        let t = g.queue[i].clone();
+        let a = g.active;
+        self.load_deck(&mut g, a, &t, play);
+        g.play_when_ready = play;
+        drop(g);
+        self.apply_volumes();
+        self.after_transition();
+    }
+
+    /// Puts a song on a deck: fetched into memory on a worker thread, then decoded as it plays.
+    fn load_deck(self: &Arc<Self>, g: &mut Inner, deck: usize, t: &Track, play: bool) {
+        let token = self.tokens.fetch_add(1, Ordering::Relaxed);
+        g.decks[deck] = DeckInfo { id: Some(t.id()), token, loading: true, xf: g.decks[deck].xf };
+        {
+            let mut m = self.mixer.lock().unwrap();
+            m.decks[deck].song = None;
+            m.decks[deck].playing = false;
+            m.decks[deck].just_ended = false;
+        }
+        let (me, id, title) = (self.clone(), t.id(), t.title.clone());
+        spawn(move || {
+            let song = fetch::fetch(&me.engine, &id).ok_or_else(|| "couldn't get the audio".to_string()).and_then(|f| Song::open(f.data, &f.ext, f.duration_ms));
+            let mut g = me.inner.lock().unwrap();
+            if g.decks[deck].token != token {
+                return; // a newer song took this deck meanwhile
+            }
+            g.decks[deck].loading = false;
+            match song {
+                Ok(s) => {
+                    {
+                        let mut m = me.mixer.lock().unwrap();
+                        m.decks[deck].song = Some(s);
+                        m.decks[deck].just_ended = false;
+                        // The active deck follows play/pause; a crossfade's new deck always plays.
+                        m.decks[deck].playing = if deck == g.active { g.play_when_ready || play } else { true };
+                    }
+                    drop(g);
+                    me.apply_volumes();
+                    me.publish();
+                }
+                Err(why) => {
+                    let active = deck == g.active;
+                    drop(g);
+                    if active {
+                        me.on_failed(&title, &id, &why);
+                    }
+                }
+            }
+        });
+    }
+
+    fn stop_deck(&self, g: &mut Inner, deck: usize) {
+        g.decks[deck].id = None;
+        g.decks[deck].loading = false;
+        g.decks[deck].token = self.tokens.fetch_add(1, Ordering::Relaxed);
+        let mut m = self.mixer.lock().unwrap();
+        m.decks[deck].song = None;
+        m.decks[deck].playing = false;
+        m.decks[deck].just_ended = false;
+    }
+
+    fn after_transition(self: &Arc<Self>) {
+        self.publish();
+        self.top_up_queue(false);
+        let me = self.clone();
+        spawn(move || me.prefetch_next());
+    }
+
+    // ---- Controls ------------------------------------------------------------------------
+
+    pub fn is_playing(&self) -> bool {
+        let a = self.inner.lock().unwrap().active;
+        self.mixer.lock().unwrap().decks[a].playing
+    }
+
+    pub fn play(self: &Arc<Self>) {
+        let mut g = self.inner.lock().unwrap();
+        if g.queue.is_empty() {
+            drop(g);
+            let me = self.clone();
+            spawn(move || {
+                let items = if me.engine.active_playlist.get().is_none() { me.engine.shuffled_library() } else { me.engine.refill_items() };
+                if !items.is_empty() {
+                    me.set_queue(items, 0, true);
+                }
+            });
+            return;
+        }
+        let a = g.active;
+        if g.decks[a].id.is_none() {
+            let i = g.index.max(0) as usize;
+            self.load_at(g, i, true);
+            return;
+        }
+        g.play_when_ready = true;
+        let xf = g.crossfade.map(|c| c.2);
+        {
+            let mut m = self.mixer.lock().unwrap();
+            if m.decks[a].song.is_some() {
+                m.decks[a].playing = true;
+            }
+            if let Some(to) = xf {
+                m.decks[to].playing = true;
+            }
+        }
+        drop(g);
+        self.publish();
+    }
+
+    pub fn pause(self: &Arc<Self>) {
+        let mut g = self.inner.lock().unwrap();
+        g.play_when_ready = false;
+        self.finish_crossfade_now(&mut g);
+        let a = g.active;
+        self.mixer.lock().unwrap().decks[a].playing = false;
+        drop(g);
+        self.publish();
+    }
+
+    pub fn toggle_play(self: &Arc<Self>) {
+        if self.inner.lock().unwrap().play_when_ready {
+            self.pause()
+        } else {
+            self.play()
+        }
+    }
+
+    /// Next song: crossfades when crossfade is on and music is playing.
+    pub fn next(self: &Arc<Self>) {
+        let mut g = self.inner.lock().unwrap();
+        g.repeat_one = false;
+        if g.index + 1 >= g.queue.len() as i32 {
+            drop(g);
+            self.top_up_queue(true);
+            g = self.inner.lock().unwrap();
+        }
+        if self.crossfade_to(&mut g) {
+            return;
+        }
+        self.cancel_crossfade(&mut g);
+        if g.index + 1 < g.queue.len() as i32 {
+            let i = (g.index + 1) as usize;
+            self.load_at(g, i, true);
+        }
+    }
+
+    /// Back to the start of the song, or the song before when near its start.
+    pub fn previous(self: &Arc<Self>) {
+        let mut g = self.inner.lock().unwrap();
+        g.repeat_one = false;
+        let pos = self.position_of(g.active);
+        if pos > 4000 || g.index <= 0 {
+            drop(g);
+            self.seek_to(0);
+            return;
+        }
+        self.cancel_crossfade(&mut g);
+        let i = (g.index - 1) as usize;
+        self.load_at(g, i, true);
+    }
+
+    fn position_of(&self, deck: usize) -> i64 {
+        self.mixer.lock().unwrap().decks[deck].song.as_ref().map(|s| s.position_ms()).unwrap_or(0)
+    }
+
+    pub fn seek_to(&self, ms: i64) {
+        let a = self.inner.lock().unwrap().active;
+        if let Some(s) = self.mixer.lock().unwrap().decks[a].song.as_mut() {
+            s.seek(ms);
+        }
+        self.publish();
+    }
+
+    pub fn toggle_repeat(&self) {
+        {
+            let mut g = self.inner.lock().unwrap();
+            g.repeat_one = !g.repeat_one;
+        }
+        self.publish();
+    }
+
+    pub fn set_volume(&self, v: f64) {
+        let v = v.clamp(0.0, 1.0);
+        self.inner.lock().unwrap().master = v;
+        self.engine.prefs.set_volume(v);
+        self.apply_volumes();
+    }
+    pub fn volume(&self) -> f64 {
+        self.inner.lock().unwrap().master
+    }
+
+    // ---- Events --------------------------------------------------------------------------
+
+    fn on_ended(self: &Arc<Self>) {
+        let mut g = self.inner.lock().unwrap();
+        let a = g.active;
+        let title = self.engine.track_of(g.decks[a].id.as_deref()).map(|t| t.title).unwrap_or_default();
+        log::i("Player", format!("ended {title}"));
+        if g.repeat_one {
+            drop(g);
+            self.seek_to(0);
+            self.mixer.lock().unwrap().decks[a].playing = true;
+            return;
+        }
+        if g.index + 1 >= g.queue.len() as i32 {
+            drop(g);
+            self.top_up_queue(true);
+            g = self.inner.lock().unwrap();
+        }
+        if g.index + 1 < g.queue.len() as i32 {
+            let i = (g.index + 1) as usize;
+            self.load_at(g, i, true);
+        } else {
+            g.play_when_ready = false;
+            drop(g);
+            self.publish();
+        }
+    }
+
+    fn on_failed(self: &Arc<Self>, title: &str, id: &str, why: &str) {
+        log::w("Player", format!("couldn't play {title}: {why}"));
+        self.engine.forget_stream(Some(id));
+        if !is_online() {
+            if let Some(off) = self.engine.offline.get() {
+                let t = off.tracks();
+                if !t.is_empty() {
+                    self.set_queue(shuffled(&t), 0, true);
+                    return;
+                }
+            }
+        }
+        // A song YouTube won't serve shouldn't stop the music: skip it (give up after 8 in a row).
+        let mut g = self.inner.lock().unwrap();
+        g.errors_in_a_row += 1;
+        if g.errors_in_a_row <= 8 && g.index + 1 < g.queue.len() as i32 {
+            let i = (g.index + 1) as usize;
+            self.load_at(g, i, true);
+        }
+    }
+
+    /// Checks 10 times a second: song ended, crossfade steps, fades, position for the screen.
+    fn watch(self: Arc<Self>) {
+        let mut last_publish = Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_millis(100));
+            // Songs that ran out.
+            let ended: Vec<usize> = {
+                let mut m = self.mixer.lock().unwrap();
+                (0..2).filter(|&d| std::mem::take(&mut m.decks[d].just_ended)).collect()
+            };
+            for d in ended {
+                let active = self.inner.lock().unwrap().active;
+                if d == active {
+                    self.on_ended();
+                }
+            }
+            self.step_crossfade();
+            self.step_fade();
+            let (playing, a) = {
+                let g = self.inner.lock().unwrap();
+                (self.mixer.lock().unwrap().decks[g.active].playing, g.active)
+            };
+            if playing {
+                let mut g = self.inner.lock().unwrap();
+                g.errors_in_a_row = 0;
+                if g.pending_fade_in_ms > 0 {
+                    let ms = std::mem::take(&mut g.pending_fade_in_ms);
+                    drop(g);
+                    self.fade_to(1.0, ms, false);
+                }
+            }
+            if last_publish.elapsed() >= Duration::from_millis(250) {
+                last_publish = Instant::now();
+                self.publish();
+            }
+            // Start a crossfade near the end of the song.
+            let fade_ms = self.engine.prefs.crossfade_sec() * 1000;
+            let (d, pos) = {
+                let m = self.mixer.lock().unwrap();
+                m.decks[a].song.as_ref().map(|s| (s.duration_ms, s.position_ms())).unwrap_or((0, 0))
+            };
+            let mut g = self.inner.lock().unwrap();
+            if g.crossfade.is_some() || fade_ms <= 0 || g.repeat_one || !playing || d <= 0 || d < fade_ms * 2 || g.index + 1 >= g.queue.len() as i32 {
+                continue;
+            }
+            if d - pos <= fade_ms + 500 {
+                self.crossfade_to(&mut g);
+            }
+        }
+    }
+
+    // ---- Crossfade -----------------------------------------------------------------------
+
+    fn crossfade_to(self: &Arc<Self>, g: &mut Inner) -> bool {
+        let fade_ms = self.engine.prefs.crossfade_sec() * 1000;
+        let a = g.active;
+        let playing = self.mixer.lock().unwrap().decks[a].playing;
+        if fade_ms <= 0 || g.crossfade.is_some() || !playing || g.index + 1 >= g.queue.len() as i32 {
+            return false;
+        }
+        let (from, to) = (a, 1 - a);
+        let next = (g.index + 1) as usize;
+        log::i("Player", format!("crossfade to {}", g.queue[next].title));
+        g.decks[to].xf = 0.0;
+        let t = g.queue[next].clone();
+        self.load_deck(g, to, &t, true);
+        // The handover happens in step_crossfade once the new song is ready.
+        g.crossfade = Some((Instant::now(), from, to));
+        true
+    }
+
+    fn step_crossfade(self: &Arc<Self>) {
+        let mut g = self.inner.lock().unwrap();
+        let Some((started, from, to)) = g.crossfade else { return };
+        let fade_ms = (self.engine.prefs.crossfade_sec() * 1000).max(1) as f64;
+        // Waiting for the new song to load.
+        if g.active == from {
+            let ready = self.mixer.lock().unwrap().decks[to].song.is_some();
+            if !ready {
+                if started.elapsed() > Duration::from_secs(12) || g.decks[to].id.is_none() || !g.decks[to].loading && !ready {
+                    log::w("Player", "crossfade: next song didn't start, skipping normally");
+                    g.crossfade = None;
+                    self.stop_deck(&mut g, to);
+                    let i = (g.index + 1) as usize;
+                    if i < g.queue.len() {
+                        self.load_at(g, i, true);
+                    }
+                }
+                return;
+            }
+            // Hand over: the new deck becomes the one you hear.
+            g.active = to;
+            g.index += 1;
+            g.crossfade = Some((Instant::now(), from, to));
+            drop(g);
+            self.after_transition();
+            return;
+        }
+        let x = (started.elapsed().as_millis() as f64 / fade_ms).min(1.0);
+        g.decks[to].xf = (x * std::f64::consts::FRAC_PI_2).sin();
+        g.decks[from].xf = (x * std::f64::consts::FRAC_PI_2).cos();
+        if x >= 1.0 {
+            self.stop_deck(&mut g, from);
+            g.decks[from].xf = 1.0;
+            g.decks[to].xf = 1.0;
+            g.crossfade = None;
+        }
+        drop(g);
+        self.apply_volumes();
+    }
+
+    fn cancel_crossfade(&self, g: &mut Inner) {
+        let Some((_, from, to)) = g.crossfade.take() else { return };
+        // Keep whichever deck is the active one; stop the other.
+        let other = if g.active == from { to } else { from };
+        self.stop_deck(g, other);
+        g.decks[0].xf = 1.0;
+        g.decks[1].xf = 1.0;
+    }
+
+    /// Pause during a crossfade: keep only the active song.
+    fn finish_crossfade_now(&self, g: &mut Inner) {
+        self.cancel_crossfade(g);
+    }
+
+    // ---- Similar songs and refills -------------------------------------------------------
+
+    fn top_up_queue(self: &Arc<Self>, force: bool) {
+        let mut g = self.inner.lock().unwrap();
+        let left = g.queue.len() as i32 - g.index - 1;
+        let Some(current) = g.queue.get(g.index.max(0) as usize).cloned().filter(|_| g.index >= 0) else { return };
+        let level = self.engine.prefs.similar_level();
+        let playlist_mode = self.engine.active_playlist.get().is_some();
+        let insert_similar = !force && !playlist_mode && level > 0 && current.source != Source::Similar && {
+            g.own_since_similar += 1;
+            g.own_since_similar >= if level == 2 { 1 } else { 3 }
+        };
+        if !insert_similar && left > 2 && !force {
+            return;
+        }
+        drop(g);
+        let me = self.clone();
+        spawn(move || {
+            if !is_online() {
+                if left <= 2 {
+                    if let Some(off) = me.engine.offline.get() {
+                        me.add_to_queue(shuffled(&off.tracks()));
+                    }
+                }
+                return;
+            }
+            if playlist_mode {
+                if left <= 2 {
+                    me.add_to_queue(me.engine.refill_items());
+                }
+                return;
+            }
+            let queued: std::collections::HashSet<String> = me.queue().iter().map(Track::id).collect();
+            let mine: std::collections::HashSet<String> = me.engine.library.with(|l| l.iter().map(Track::match_key).collect());
+            let similar: Vec<Track> = me.engine.similar_to(&current).into_iter().filter(|t| !queued.contains(&t.id()) && !mine.contains(&t.match_key())).collect();
+            if insert_similar && !similar.is_empty() {
+                let mut g = me.inner.lock().unwrap();
+                let at = ((g.index + 1).max(0) as usize).min(g.queue.len());
+                g.queue.insert(at, similar[0].clone());
+                g.own_since_similar = 0;
+                drop(g);
+                let m2 = me.clone();
+                spawn(move || m2.prefetch_next());
+            }
+            if left <= 2 || force {
+                let more = if level == 0 || similar.len() < 3 { me.engine.shuffled_library().into_iter().take(25).collect() } else { similar.into_iter().skip(1).take(10).collect() };
+                me.add_to_queue(more);
+            }
+            me.publish();
+        });
+    }
+
+    fn prefetch_next(&self) {
+        let id = {
+            let g = self.inner.lock().unwrap();
+            g.queue.get((g.index + 1).max(0) as usize).filter(|_| g.index + 1 < g.queue.len() as i32).map(Track::id)
+        };
+        if let Some(id) = id {
+            self.engine.prefetch(&id);
+        }
+    }
+
+    // ---- Volume: leveler × fades × crossfade -----------------------------------------------
+
+    pub fn apply_volumes(&self) {
+        let g = self.inner.lock().unwrap();
+        let mut m = self.mixer.lock().unwrap();
+        for d in 0..2 {
+            let gain = if self.engine.leveler.get() { self.engine.gain_for(g.decks[d].id.as_deref()).unwrap_or(0.0).clamp(-15.0, 6.0) as f64 } else { 0.0 };
+            // We mix ourselves, so quiet songs can be turned up a little too (up to +6 dB).
+            let level = 10f64.powf(gain / 20.0);
+            m.decks[d].volume = (g.master * g.master * level * g.fade * g.fade * g.decks[d].xf).clamp(0.0, 2.0) as f32;
+        }
+    }
+
+    /// Sleep: fades the music out over ms, then pauses (and puts the volume back for next time).
+    pub fn fade_out_and_pause(&self, ms: i64) {
+        if !self.is_playing() {
+            return;
+        }
+        self.inner.lock().unwrap().pending_fade_in_ms = 0;
+        self.fade_to(0.0, ms, true);
+    }
+
+    /// Alarm: plays items starting silent, fading up over ms once the first song plays.
+    pub fn start_alarm(self: &Arc<Self>, items: Vec<Track>, ms: i64) {
+        {
+            let mut g = self.inner.lock().unwrap();
+            g.fade_job = None;
+            g.fade = 0.0;
+            g.pending_fade_in_ms = ms;
+        }
+        self.apply_volumes();
+        log::i("Player", format!("alarm: starting {} songs", items.len()));
+        self.set_queue(items, 0, true);
+    }
+
+    fn fade_to(&self, target: f64, ms: i64, pause_after: bool) {
+        let mut g = self.inner.lock().unwrap();
+        let start = g.fade;
+        g.fade_job = Some((Instant::now(), start, target, ms.max(1), pause_after));
+    }
+
+    fn step_fade(self: &Arc<Self>) {
+        let mut g = self.inner.lock().unwrap();
+        let Some((t0, start, target, ms, pause_after)) = g.fade_job else { return };
+        let x = (t0.elapsed().as_millis() as f64 / ms as f64).min(1.0);
+        g.fade = start + (target - start) * x;
+        let done = x >= 1.0;
+        if done {
+            g.fade_job = None;
+        }
+        drop(g);
+        self.apply_volumes();
+        if done && pause_after {
+            self.pause();
+            self.inner.lock().unwrap().fade = 1.0;
+            self.apply_volumes();
+            log::i("Player", "sleep: faded out and paused");
+        }
+    }
+
+    // ---- Screen --------------------------------------------------------------------------
+
+    pub fn publish(&self) {
+        let g = self.inner.lock().unwrap();
+        let m = self.mixer.lock().unwrap();
+        let d = &m.decks[g.active];
+        let track = g.queue.get(g.index.max(0) as usize).filter(|_| g.index >= 0).cloned();
+        let state = NowState {
+            track,
+            is_playing: d.playing,
+            play_when_ready: g.play_when_ready,
+            buffering: g.decks[g.active].loading,
+            position_ms: d.song.as_ref().map(|s| s.position_ms()).unwrap_or(0),
+            duration_ms: d.song.as_ref().map(|s| s.duration_ms).unwrap_or(0),
+            repeat_one: g.repeat_one,
+            index: g.index,
+            count: g.queue.len() as i32,
+        };
+        drop(m);
+        drop(g);
+        self.now.set(state);
+    }
+
+    /// The last mixed samples (for the spectrum bars).
+    pub fn last_samples(&self, n: usize) -> Vec<f32> {
+        self.mixer.lock().unwrap().last_samples(n)
+    }
+}
