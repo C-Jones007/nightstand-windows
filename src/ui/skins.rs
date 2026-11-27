@@ -350,8 +350,8 @@ fn tick(weak: &Weak<AppWindow>) {
                 }
             }
         }
-        // The queue for the Amp's playlist window (only read when it moves).
-        if k == "AMP" && s.queue_key != (n.index, n.count) {
+        // The songs coming up, for the lists (only read when the place in the queue moves).
+        if s.queue_key != (n.index, n.count) {
             s.queue_key = (n.index, n.count);
             let q = player().queue();
             let start = player().index().max(0) as usize;

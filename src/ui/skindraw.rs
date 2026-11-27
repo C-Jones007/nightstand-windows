@@ -309,10 +309,11 @@ pub fn amp(cx: &mut Ctx, w: f32, h: f32, s: &Song, levels: &[f32], peaks: &[f32]
         let kbps = txt(cx, "128 kbps   44 kHz   stereo", 11.0, Weight::Mono, 0.0);
         put(cx, &kbps, ix, iy + 22.0 + 4.0, c(DIM));
     }
-    // Bars.
-    let (bx, by, bwid) = (ix, iy + 22.0 + 24.0, iw);
-    let bh_all = (ly + lh - (iy + 22.0) - 34.0).max(20.0);
-    let bottom = by + bh_all;
+    // Bars: the whole width of the display under the time (no empty corner under it).
+    let by = (sy + 22.0).max(iy + 22.0 + 24.0);
+    let (bx, bwid) = (lx + 14.0, lw - 28.0);
+    let bottom = ly + lh - 24.0;
+    let bh_all = (bottom - by).max(20.0);
     let bw = bwid / levels.len() as f32;
     for i in 0..if cx.top() { levels.len() } else { 0 } {
         let bh = bh_all * levels[i];
@@ -402,6 +403,10 @@ pub fn wheel(cx: &mut Ctx, w: f32, h: f32, s: &Song) -> Hits {
     }
     // Progress.
     let (px, py, pw) = (sx + 14.0, sy + sh - 34.0, sw - 28.0);
+    // The screen under the cover: the songs coming up, as a list.
+    let ly = cy0 + cs + 14.0;
+    let look = ListLook { card: Some(ca(0xFFFFFFFF, 120)), head: c(0xFF2060B0), title: c(0xFF15161A), artist: c(0xFF5A606A), line: ca(0xFF8A94A2, 90), row_h: 28.0, pad: 10.0 };
+    up_next(cx, sx + 8.0, ly, sw - 16.0, py - 12.0 - ly, s, &look);
     fill_round(cx, px, py, pw, 9.0, 4.0, &solid(c(0xFFFFFFFF)));
     stroke_round(cx, px, py, pw, 9.0, 4.0, c(0xFF707884), 1.0);
     if s.frac() > 0.0 {
@@ -519,6 +524,13 @@ pub fn vinyl(cx: &mut Ctx, w: f32, h: f32, s: &Song, spin: f32, arm: f32) -> Hit
         let tt = txt(cx, &tm, 13.0, Weight::Mono, 0.0);
         put(cx, &tt, tx, y0 + 134.0, c(p.muted));
         }
+        // The empty wood under the name: the songs coming up (above the buttons).
+        if cx.base() {
+            let (ly, lw) = (y0 + 172.0, tw + 8.0);
+            let lh = (h - 16.0 - 22.0 - 64.0 - 18.0) - ly;
+            let look = ListLook { card: Some(ca(0xFF000000, 70)), head: c(0xFFE0B27A), title: c(0xFFF3E6D6), artist: c(0xFFB89E86), line: ca(0xFFFFFFFF, 22), row_h: 30.0, pad: 14.0 };
+            up_next(cx, tx - 14.0, ly, lw, lh, s, &look);
+        }
     }
     Hits::default()
 }
@@ -527,7 +539,7 @@ pub fn vinyl(cx: &mut Ctx, w: f32, h: f32, s: &Song, spin: f32, arm: f32) -> Hit
 
 pub fn cherry(cx: &mut Ctx, w: f32, h: f32, s: &Song, t_anim: f64) -> Hits {
     let m = w.min(h);
-    let cs = (h * 0.42).min(w * 0.4);
+    let cs = (h * 0.36).min(w * 0.4);
     let (cx0, cy0) = ((w - cs) / 2.0, h * 0.14);
     let p = cx.pal;
     if cx.base() {
@@ -567,6 +579,11 @@ pub fn cherry(cx: &mut Ctx, w: f32, h: f32, s: &Song, t_anim: f64) -> Hits {
     let (sx, sy, sw) = (w * 0.15, cy0 + cs + 78.0, w * 0.7);
     if cx.base() {
         fill_round(cx, sx, sy + 6.0, sw, 4.0, 2.0, &solid(ca(0xFFFFFFFF, 70)));
+        // Between the time bar and the buttons: the songs coming up.
+        let ly = sy + 38.0;
+        let lh = (h - 18.0 - 64.0 - 14.0) - ly;
+        let look = ListLook { card: Some(ca(0xFF2A1B3E, 120)), head: c(0xFFFFD6E6), title: c(0xFFFFF4F8), artist: ca(0xFFFFE0EC, 190), line: ca(0xFFFFFFFF, 30), row_h: 26.0, pad: 12.0 };
+        up_next(cx, sx, ly, sw, lh, s, &look);
     }
     if !cx.top() {
         return Hits { seek: Some((sx, sy, sw, 16.0)), wheel: None };
@@ -598,6 +615,57 @@ pub fn cherry(cx: &mut Ctx, w: f32, h: f32, s: &Song, t_anim: f64) -> Hits {
 }
 
 
+// ---- Up next ----------------------------------------------------------------------------------
+
+/// How an "Up next" list looks in a skin.
+pub(super) struct ListLook {
+    /// Card behind the list (None = no card).
+    pub card: Option<tiny_skia::Color>,
+    pub head: tiny_skia::Color,
+    pub title: tiny_skia::Color,
+    pub artist: tiny_skia::Color,
+    pub line: tiny_skia::Color,
+    pub row_h: f32,
+    pub pad: f32,
+}
+
+/// The songs after the current one, in the box x, y, w, h (fills what fits; nothing if the box
+/// is too small or nothing comes next). The song number is shown when known.
+pub(super) fn up_next(cx: &mut Ctx, x: f32, y: f32, w: f32, h: f32, s: &Song, look: &ListLook) {
+    let rows_fit = ((h - look.pad * 2.0 - 26.0) / look.row_h).floor() as usize;
+    let next: Vec<&(String, String)> = s.queue.iter().skip(1).take(rows_fit).collect();
+    if w < 160.0 || rows_fit < 2 || next.is_empty() {
+        return;
+    }
+    // The card only as tall as its rows.
+    let used_h = look.pad * 2.0 + 26.0 + next.len() as f32 * look.row_h;
+    if let Some(card) = look.card {
+        fill_round(cx, x, y, w, used_h, 10.0, &solid(card));
+    }
+    let (ix, iw) = (x + look.pad, w - look.pad * 2.0);
+    let head = txt(cx, "UP NEXT", 11.0, Weight::Bold, 0.0);
+    put(cx, &head, ix, y + look.pad, look.head);
+    clipped(cx, x, y, w, used_h, |cx| {
+        for (i, (artist, title)) in next.iter().enumerate() {
+            let ry = y + look.pad + 26.0 + i as f32 * look.row_h;
+            if i > 0 {
+                fill_rect(cx, ix, ry - 0.5, iw, 1.0, look.line);
+            }
+            let num = txt(cx, &format!("{}", s.queue_start + i + 2), 12.0, Weight::Mono, 0.0);
+            let nw = 26.0;
+            put(cx, &num, ix, ry + (look.row_h - num.height) / 2.0, look.artist);
+            // Title, then the artist after it in the softer colour.
+            let t = txt(cx, title, 13.5, Weight::Semi, iw - nw);
+            put(cx, &t, ix + nw, ry + (look.row_h - t.height) / 2.0, look.title);
+            let left = iw - nw - t.width - 10.0;
+            if left > 40.0 && !artist.is_empty() {
+                let a = txt(cx, artist, 12.5, Weight::Normal, left);
+                put(cx, &a, ix + nw + t.width + 10.0, ry + (look.row_h - a.height) / 2.0 + 0.5, look.artist);
+            }
+        }
+    });
+}
+
 // ---- Redeemed skins ---------------------------------------------------------------------------
 
 /// How a redeemed skin looks: its picture, the cover's border colour and its moving effect.
@@ -621,7 +689,7 @@ pub fn extra(cx: &mut Ctx, w: f32, h: f32, s: &Song, x: &ExtraLook, t_anim: f64)
             fill(cx.pix, &frame, &paint, cx.t);
         }
     }
-    let a = (w * 0.5).min(h * 0.5);
+    let a = (w * 0.5).min(h * 0.42);
     let (cx0, cy0) = ((w - a) / 2.0, h * 0.12);
     draw_cover(cx, cx0, cy0, a, a, 18.0);
     stroke_round(cx, cx0, cy0, a, a, 18.0, c(x.border), 4.0);
@@ -630,6 +698,11 @@ pub fn extra(cx: &mut Ctx, w: f32, h: f32, s: &Song, x: &ExtraLook, t_anim: f64)
     put(cx, &tt, (w - tt.width) / 2.0, cy0 + a + 18.0, c(p.text));
     let at = txt(cx, s.artist, 15.0, Weight::Normal, w - 80.0);
     put(cx, &at, (w - at.width) / 2.0, cy0 + a + 48.0, c(p.muted));
+    // Under the name, above the buttons: the songs coming up.
+    let ly = cy0 + a + 86.0;
+    let lh = (h - 18.0 - 64.0 - 14.0) - ly;
+    let look = ListLook { card: Some(ca(p.bg, 170)), head: c(p.accent), title: c(p.text), artist: c(p.muted), line: ca(p.text, 30), row_h: 26.0, pad: 12.0 };
+    up_next(cx, w * 0.15, ly, w * 0.7, lh, s, &look);
     }
     if !cx.top() {
         return Hits::default();
