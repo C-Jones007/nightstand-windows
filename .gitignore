@@ -1,0 +1,6 @@
+/target
+/out
+/cert
+/shots
+*.pfx
+secrets.rs

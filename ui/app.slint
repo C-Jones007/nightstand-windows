@@ -1,0 +1,8 @@
+export component AppWindow inherits Window {
+    title: "Nightstand Player";
+    preferred-width: 1180px;
+    preferred-height: 720px;
+    background: #101014;
+    in-out property <string> status: "Starting";
+    Text { text: root.status; color: white; font-size: 24px; }
+}
