@@ -1,9 +1,35 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod core;
 
 slint::include_modules!();
 
 fn main() -> Result<(), slint::PlatformError> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--selftest") {
+        self_test();
+        return Ok(());
+    }
     let ui = AppWindow::new()?;
     ui.set_status("Nightstand Player (Rust)".into());
     ui.run()
+}
+
+/// Checks that the saved settings and library can be read (prints counts only, never secrets).
+fn self_test() {
+    let prefs = core::prefs::Prefs::new();
+    let store = core::store::Store::new();
+    let lib = store.library();
+    let lists = store.playlists();
+    println!("theme={} skin={} volume={:.2} liked={}", prefs.theme(), prefs.skin(), prefs.volume(), prefs.liked_ids().len());
+    println!("youtube signed in: {}", prefs.youtube_cookie().is_some());
+    println!("spotify signed in: {}", prefs.spotify_sp_dc().is_some());
+    println!("library: {} songs, playlists: {}", lib.len(), lists.len());
+    if let Some(p) = lists.first() {
+        println!("first playlist has {} songs", store.playlist_tracks(&p.id).len());
+    }
+    if let Some(t) = lib.first() {
+        println!("first song id kind: {}", t.id().split(':').next().unwrap_or(""));
+    }
+    core::log::i("SelfTest", "ok");
 }

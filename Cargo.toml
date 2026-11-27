@@ -20,7 +20,14 @@ windows = { version = "0.61", features = [
     "Media_Core",
     "Media_Playback",
     "Storage_Streams",
+    "Win32_Security_Cryptography",
+    "Win32_Foundation",
 ] }
+sha1 = "0.11.0"
+base64 = "0.23.1"
+regex = "1.13.2"
+hex = "0.4.3"
+chrono = "0.4"
 
 [build-dependencies]
 slint-build = "1"
