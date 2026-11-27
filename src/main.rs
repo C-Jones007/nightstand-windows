@@ -46,5 +46,11 @@ fn self_test() {
     }
     println!("liked on YouTube Music: {}", yt.liked_songs(2000).len());
     println!("YouTube playlists: {}", yt.playlists().len());
+    let e = core::engine::engine();
+    println!("online: {}", core::engine::is_online());
+    e.load_playlists(true);
+    println!("engine playlists: {}, genre lists: {}", e.playlists.get().len(), e.genre_playlists.get().len());
+    if let Some(p) = e.playlists.get().iter().find(|p| p.from_spotify) { println!("spotify playlist songs: {}", e.playlist_tracks(p).len()); }
+    if let Some(t) = e.library.get().iter().find(|t| t.video_id.is_none()) { let s = e.resolve(&t.id()); println!("spotify song resolved on YouTube: {}", s.is_some()); }
     core::log::i("SelfTest", "ok");
 }

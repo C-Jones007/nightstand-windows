@@ -1,0 +1,574 @@
+//! The app's brain: your merged library, likes, playlists, genres, finding audio and similar
+//! songs. Port of the phone's Engine and the C# Engine. Network work runs on worker threads.
+
+use super::log;
+use super::prefs::Prefs;
+use super::prop::Prop;
+use super::spotify::Spotify;
+use super::store::{GenreArtists, Store};
+use super::track::*;
+use super::ytmusic::YtMusic;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+/// Songs saved on this PC for when there is no internet (filled in by the offline store).
+pub trait OfflineSource: Send + Sync {
+    /// The saved file for a track id, if it is downloaded.
+    fn local_file(&self, id: &str) -> Option<std::path::PathBuf>;
+    /// Gain (dB), length (ms) and file type of a downloaded song.
+    fn info(&self, id: &str) -> Option<(f32, i64, String)>;
+    /// All downloaded songs.
+    fn tracks(&self) -> Vec<Track>;
+}
+
+pub struct Engine {
+    pub prefs: Arc<Prefs>,
+    pub http: reqwest::blocking::Client,
+    pub yt: YtMusic,
+    pub spotify: Spotify,
+    pub store: Store,
+
+    pub library: Prop<Vec<Track>>,
+    pub liked: Prop<HashSet<String>>,
+    pub status: Prop<String>,
+    pub syncing: Prop<bool>,
+    pub playlists: Prop<Vec<Playlist>>,
+    pub playlists_loading: Prop<bool>,
+    pub active_playlist: Prop<Option<Playlist>>,
+    pub genre_playlists: Prop<Vec<Playlist>>,
+    pub genres_busy: Prop<bool>,
+
+    // Look and feel (Settings).
+    pub theme: Prop<String>,
+    pub skin: Prop<String>,
+    pub clock_scene: Prop<String>,
+    pub clock_face: Prop<String>,
+    pub clock_color: Prop<String>,
+    pub leveler: Prop<bool>,
+
+    pub offline: OnceLock<Arc<dyn OfflineSource>>,
+
+    known: Mutex<HashMap<String, Track>>,
+    found_video: Mutex<HashMap<String, String>>,
+    streams: Mutex<HashMap<String, (AudioStream, Instant)>>,
+    gains: Mutex<HashMap<String, f32>>,
+    playlist_cache: Mutex<HashMap<String, Vec<Track>>>,
+    next_shuffle: Mutex<HashMap<String, Vec<Track>>>,
+    playlists_fetched: AtomicBool,
+    prefetching_playlists: AtomicBool,
+    building_genres: AtomicBool,
+}
+
+static ENGINE: OnceLock<Arc<Engine>> = OnceLock::new();
+
+/// The one engine (made on first use).
+pub fn engine() -> &'static Arc<Engine> {
+    ENGINE.get_or_init(|| Arc::new(Engine::new()))
+}
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+pub fn shuffled<T: Clone>(list: &[T]) -> Vec<T> {
+    let mut a = list.to_vec();
+    fastrand::shuffle(&mut a);
+    a
+}
+
+/// Is there a network connection at all (Windows' own answer)?
+pub fn is_online() -> bool {
+    use windows::Win32::Networking::WinInet::{InternetGetConnectedState, INTERNET_CONNECTION};
+    let mut flags = INTERNET_CONNECTION(0);
+    unsafe { InternetGetConnectedState(&mut flags, None) }.is_ok()
+}
+
+fn spawn(f: impl FnOnce() + Send + 'static) {
+    std::thread::spawn(f);
+}
+
+static SPLIT_ARTISTS: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r",|&| and | x | feat\.?| ft\.?| with ").unwrap());
+static NON_WORD: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"[^\p{L}\p{N}]").unwrap());
+static SAME_NORM: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\(.*?\)|\[.*?]|official.*|lyrics?.*|[^a-z0-9]").unwrap());
+
+fn artists_of(a: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for s in SPLIT_ARTISTS.split(&a.to_lowercase()) {
+        let s = NON_WORD.replace_all(s, "").into_owned();
+        if s.chars().count() >= 2 && !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
+}
+
+fn same_song(a: &Track, b: &Track) -> bool {
+    let norm = |s: &str| SAME_NORM.replace_all(&s.to_lowercase(), "").into_owned();
+    let (ta, tb) = (norm(&a.title), norm(&b.title));
+    let mut artist = norm(a.artist.split(',').next().unwrap_or("").split('&').next().unwrap_or(""));
+    artist.truncate(6);
+    let nb = norm(&b.artist);
+    let nb6: String = nb.chars().take(6).collect();
+    !ta.is_empty() && (ta == tb || ta.starts_with(&tb) || tb.starts_with(&ta)) && (artist.is_empty() || nb.contains(&artist) || ta.contains(&nb6))
+}
+
+impl Engine {
+    fn new() -> Self {
+        let prefs = Arc::new(Prefs::new());
+        let http = reqwest::blocking::Client::builder()
+            .gzip(true)
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(30))
+            .pool_idle_timeout(Duration::from_secs(300))
+            .build()
+            .expect("web client");
+        let store = Store::new();
+        let library = store.library();
+        let known = library.iter().map(|t| (t.id(), t.clone())).collect();
+        let e = Engine {
+            yt: YtMusic::new(http.clone(), prefs.clone()),
+            spotify: Spotify::new(http.clone(), prefs.clone()),
+            library: Prop::new(library),
+            liked: Prop::new(prefs.liked_ids()),
+            status: Prop::new(String::new()),
+            syncing: Prop::new(false),
+            playlists: Prop::new(store.playlists()),
+            playlists_loading: Prop::new(false),
+            active_playlist: Prop::new(None),
+            genre_playlists: Prop::new(vec![]),
+            genres_busy: Prop::new(false),
+            theme: Prop::new(prefs.theme()),
+            skin: Prop::new(prefs.skin()),
+            clock_scene: Prop::new(prefs.clock_scene()),
+            clock_face: Prop::new(prefs.clock_face()),
+            clock_color: Prop::new(prefs.clock_color()),
+            leveler: Prop::new(prefs.leveler()),
+            offline: OnceLock::new(),
+            known: Mutex::new(known),
+            found_video: Mutex::new(HashMap::new()),
+            streams: Mutex::new(HashMap::new()),
+            gains: Mutex::new(HashMap::new()),
+            playlist_cache: Mutex::new(HashMap::new()),
+            next_shuffle: Mutex::new(HashMap::new()),
+            playlists_fetched: AtomicBool::new(false),
+            prefetching_playlists: AtomicBool::new(false),
+            building_genres: AtomicBool::new(false),
+            store,
+            http,
+            prefs,
+        };
+        e.genre_playlists.set(e.load_genre_playlists());
+        e
+    }
+
+    pub fn set_theme(&self, n: &str) { self.prefs.set_theme(n); self.theme.set(n.into()); }
+    pub fn set_skin(&self, n: &str) { self.prefs.set_skin(n); self.skin.set(n.into()); }
+    pub fn set_clock_scene(&self, n: &str) { self.prefs.set_clock_scene(n); self.clock_scene.set(n.into()); }
+    pub fn set_clock_face(&self, n: &str) { self.prefs.set_clock_face(n); self.clock_face.set(n.into()); }
+    pub fn set_clock_color(&self, n: &str) { self.prefs.set_clock_color(n); self.clock_color.set(n.into()); }
+    pub fn set_leveler(&self, on: bool) { self.prefs.set_leveler(on); self.leveler.set(on); }
+
+    pub fn track_of(&self, id: Option<&str>) -> Option<Track> {
+        self.known.lock().unwrap().get(id?).cloned()
+    }
+    pub fn remember(&self, t: &Track) {
+        self.known.lock().unwrap().insert(t.id(), t.clone());
+    }
+
+    // ---- Sync ----------------------------------------------------------------------------
+
+    /// Pulls liked songs from YouTube Music and Spotify and merges them into one library.
+    pub fn sync(self: &Arc<Self>) {
+        if self.syncing.get() {
+            return;
+        }
+        self.syncing.set(true);
+        let me = self.clone();
+        spawn(move || {
+            me.status.set("Syncing…".into());
+            let yt_job = {
+                let m = me.clone();
+                std::thread::spawn(move || m.yt.liked_songs(1000))
+            };
+            let sp_songs = me.spotify.liked_songs(1000);
+            let yt_songs = yt_job.join().unwrap_or_default();
+            let mut order: Vec<String> = vec![];
+            let mut merged: HashMap<String, Track> = HashMap::new();
+            for t in &yt_songs {
+                let k = t.match_key();
+                if !merged.contains_key(&k) {
+                    order.push(k.clone());
+                }
+                merged.insert(k, t.clone());
+            }
+            for s in &sp_songs {
+                let k = s.match_key();
+                match merged.get_mut(&k) {
+                    Some(same) => same.spotify_uri = s.spotify_uri.clone(),
+                    None => {
+                        order.push(k.clone());
+                        merged.insert(k, s.clone());
+                    }
+                }
+            }
+            let all: Vec<Track> = order.iter().filter_map(|k| merged.get(k).cloned()).collect();
+            if !all.is_empty() || (!me.yt.signed_in() && !me.spotify.signed_in()) {
+                me.store.save_library(&all);
+                {
+                    let mut known = me.known.lock().unwrap();
+                    for t in &all {
+                        known.insert(t.id(), t.clone());
+                    }
+                }
+                let mut likes = me.liked.get();
+                likes.extend(all.iter().map(Track::id));
+                me.prefs.set_liked_ids(&likes);
+                me.liked.set(likes);
+                me.library.set(all);
+                me.prefs.set_last_sync(now_ms());
+            }
+            let mut st = format!("{} from YouTube Music, {} from Spotify", yt_songs.len(), sp_songs.len());
+            if let Some(e) = me.spotify.last_error.lock().unwrap().clone() {
+                st += &format!(" · {e}");
+            }
+            if me.yt.signed_in() && yt_songs.is_empty() {
+                st += " · YouTube Music returned nothing (sign in again?)";
+            }
+            log::i("Engine", format!("sync: {st} (yt={}, spotify={})", me.yt.signed_in(), me.spotify.signed_in()));
+            me.status.set(st);
+            me.syncing.set(false);
+            me.playlist_cache.lock().unwrap().clear();
+            me.load_playlists(true);
+            me.build_genres(false);
+        });
+    }
+
+    pub fn sign_out_youtube(self: &Arc<Self>) {
+        self.prefs.set_youtube_cookie(None);
+        self.playlists.set(vec![]);
+        self.sync();
+    }
+    pub fn sign_out_spotify(self: &Arc<Self>) {
+        self.prefs.set_spotify_sp_dc(None);
+        self.playlists.set(vec![]);
+        self.sync();
+    }
+
+    /// The playlist menu's Resync button: re-reads everything fresh.
+    pub fn resync(self: &Arc<Self>) {
+        self.playlist_cache.lock().unwrap().clear();
+        self.next_shuffle.lock().unwrap().clear();
+        self.sync();
+    }
+
+    // ---- Playlists -----------------------------------------------------------------------
+
+    /// Reads your playlists from both services (blocks; call from a worker thread).
+    pub fn load_playlists(self: &Arc<Self>, force: bool) {
+        if self.playlists_loading.get() || (!force && self.playlists_fetched.load(Ordering::Relaxed)) || !is_online() {
+            return;
+        }
+        self.playlists_loading.set(true);
+        let yt_job = {
+            let m = self.clone();
+            std::thread::spawn(move || m.yt.playlists())
+        };
+        let sp_list = self.spotify.playlists();
+        let yt_list = yt_job.join().unwrap_or_default();
+        let saved = self.playlists.get();
+        let mut fresh = if yt_list.is_empty() && self.yt.signed_in() { saved.iter().filter(|p| !p.from_spotify).cloned().collect() } else { yt_list };
+        if sp_list.is_empty() && self.spotify.signed_in() {
+            fresh.extend(saved.iter().filter(|p| p.from_spotify).cloned());
+        } else {
+            fresh.extend(sp_list);
+        }
+        self.store.save_playlists(&fresh);
+        log::i("Engine", format!("playlists: {}", fresh.len()));
+        self.playlists.set(fresh);
+        self.playlists_fetched.store(true, Ordering::Relaxed);
+        self.playlists_loading.set(false);
+        let me = self.clone();
+        spawn(move || me.prefetch_playlists());
+    }
+
+    /// A playlist's songs, from the service (and saved), or the saved copy offline. Blocks.
+    pub fn playlist_tracks(&self, p: &Playlist) -> Vec<Track> {
+        if p.id.starts_with("genre:") {
+            let ids = self.store.genres().remove(&p.name).unwrap_or_default();
+            return ids.iter().filter_map(|id| self.track_of(Some(id))).collect();
+        }
+        if let Some(c) = self.playlist_cache.lock().unwrap().get(&p.id) {
+            return c.clone();
+        }
+        let online = if is_online() {
+            if p.from_spotify { self.spotify.playlist_tracks(p.source_id(), 1000) } else { self.yt.playlist_tracks(p.source_id(), 1000) }
+        } else {
+            vec![]
+        };
+        if !online.is_empty() {
+            self.store.save_playlist_tracks(&p.id, &online);
+        }
+        let tracks = if online.is_empty() { self.store.playlist_tracks(&p.id) } else { online };
+        {
+            let mut known = self.known.lock().unwrap();
+            for t in &tracks {
+                known.insert(t.id(), t.clone());
+            }
+        }
+        if !tracks.is_empty() {
+            self.playlist_cache.lock().unwrap().insert(p.id.clone(), tracks.clone());
+        }
+        tracks
+    }
+
+    /// The playlist's songs, shuffled, ready for the player. Blocks.
+    pub fn playlist_queue(self: &Arc<Self>, p: &Playlist) -> Vec<Track> {
+        let ready = self.next_shuffle.lock().unwrap().remove(&p.id);
+        let order = ready.unwrap_or_else(|| shuffled(&self.playlist_tracks(p)));
+        let (me, p) = (self.clone(), p.clone());
+        spawn(move || me.prefetch_playlist(&p));
+        order
+    }
+
+    fn prefetch_playlist(&self, p: &Playlist) {
+        if self.next_shuffle.lock().unwrap().contains_key(&p.id) {
+            return;
+        }
+        let order = shuffled(&self.playlist_tracks(p));
+        let Some(first) = order.first().map(Track::id) else { return };
+        self.next_shuffle.lock().unwrap().insert(p.id.clone(), order);
+        self.prefetch(&first);
+    }
+
+    fn prefetch_playlists(&self) {
+        if self.prefetching_playlists.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let all: Vec<Playlist> = self.playlists.get().into_iter().chain(self.genre_playlists.get()).collect();
+        for p in &all {
+            self.prefetch_playlist(p);
+        }
+        self.prefetching_playlists.store(false, Ordering::Relaxed);
+    }
+
+    /// More songs for when the queue runs low: the chosen playlist again, or your library.
+    pub fn refill_items(&self) -> Vec<Track> {
+        if let Some(p) = self.active_playlist.get() {
+            if let Some(l) = self.playlist_cache.lock().unwrap().get(&p.id) {
+                return shuffled(l);
+            }
+        }
+        self.shuffled_library().into_iter().take(25).collect()
+    }
+
+    /// Your library on shuffle; with no internet, the downloaded songs instead.
+    pub fn shuffled_library(&self) -> Vec<Track> {
+        if !is_online() {
+            if let Some(off) = self.offline.get() {
+                let t = off.tracks();
+                if !t.is_empty() {
+                    return shuffled(&t);
+                }
+            }
+        }
+        self.library.with(|l| shuffled(l))
+    }
+
+    // ---- Genres --------------------------------------------------------------------------
+
+    fn load_genre_playlists(&self) -> Vec<Playlist> {
+        let mut g: Vec<(String, usize)> = self.store.genres().into_iter().filter(|(_, v)| v.len() >= 3).map(|(k, v)| (k, v.len())).collect();
+        g.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        g.into_iter()
+            .map(|(k, n)| Playlist { id: format!("genre:{k}"), name: k, art: None, info: format!("Auto • {n} songs"), from_spotify: false })
+            .collect()
+    }
+
+    /// Keeps the genre playlists up to date (weekly genre pages; sorting your likes every time).
+    pub fn build_genres(self: &Arc<Self>, force: bool) {
+        if self.building_genres.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        self.genres_busy.set(true);
+        let mut map = self.store.genre_artists_map();
+        let stale = map.is_empty() || now_ms() - self.prefs.genres_built_at() > 7 * 24 * 3_600_000;
+        if (force || stale) && self.yt.signed_in() && is_online() {
+            let mut fresh: HashMap<String, GenreArtists> = HashMap::new();
+            for c in self.yt.genre_categories().into_iter().take(30) {
+                let mut counts: HashMap<String, i32> = HashMap::new();
+                for pl in self.yt.genre_playlists(&c, 6) {
+                    for t in self.yt.playlist_tracks(&pl, 150) {
+                        for a in artists_of(&t.artist) {
+                            *counts.entry(a).or_default() += 1;
+                        }
+                    }
+                }
+                if !counts.is_empty() {
+                    fresh.insert(c.name.clone(), GenreArtists { color: c.color, artists: counts });
+                }
+            }
+            if !fresh.is_empty() {
+                self.store.save_genre_artists(&fresh);
+                log::i("Engine", format!("genres: read {} genre pages", fresh.len()));
+                map = fresh;
+                self.prefs.set_genres_built_at(now_ms());
+            }
+        }
+        if !map.is_empty() {
+            let mut result: HashMap<String, Vec<String>> = HashMap::new();
+            for t in self.library.get() {
+                let mine = artists_of(&t.artist);
+                if mine.is_empty() {
+                    continue;
+                }
+                let mut hits: Vec<(&String, i32)> =
+                    map.iter().map(|(g, ga)| (g, mine.iter().map(|a| ga.artists.get(a).copied().unwrap_or(0)).sum())).filter(|x| x.1 > 0).collect();
+                hits.sort_by(|a, b| b.1.cmp(&a.1));
+                for (g, _) in hits.into_iter().take(2) {
+                    result.entry(g.clone()).or_default().push(t.id());
+                }
+            }
+            self.store.save_genres(&result);
+            self.genre_playlists.set(self.load_genre_playlists());
+        }
+        self.building_genres.store(false, Ordering::Relaxed);
+        self.genres_busy.set(false);
+    }
+
+    // ---- Search --------------------------------------------------------------------------
+
+    pub fn search(&self, q: &str) -> Vec<SearchResult> {
+        self.yt.search(q)
+    }
+
+    /// Instant: your saved songs and playlists matching query.
+    pub fn local_search(&self, query: &str) -> (Vec<Track>, Vec<Playlist>) {
+        let words: Vec<String> = query.to_lowercase().split_whitespace().map(String::from).collect();
+        let hit = |s: &str| {
+            let l = s.to_lowercase();
+            words.iter().all(|w| l.contains(w.as_str()))
+        };
+        let songs = self.library.with(|l| l.iter().filter(|t| hit(&format!("{} {}", t.title, t.artist))).take(30).cloned().collect());
+        let lists = self.playlists.get().into_iter().chain(self.genre_playlists.get()).filter(|p| hit(&p.name)).take(10).collect();
+        (songs, lists)
+    }
+
+    // ---- Audio ---------------------------------------------------------------------------
+
+    /// Finds the audio for a track id: the downloaded file if there is one, else a YouTube link.
+    pub fn resolve(&self, id: &str) -> Option<AudioStream> {
+        if let Some(off) = self.offline.get() {
+            if let Some(f) = off.local_file(id) {
+                let (gain, dur, ext) = off.info(id).unwrap_or((0.0, 0, "m4a".into()));
+                self.gains.lock().unwrap().insert(id.into(), gain);
+                let len = std::fs::metadata(&f).map(|m| m.len() as i64).unwrap_or(0);
+                let mime = if ext == "webm" { "audio/webm" } else { "audio/mp4" };
+                return Some(AudioStream { url: format!("file:{}", f.display()), user_agent: String::new(), gain_db: gain, content_length: len, duration_ms: dur, ext, mime: mime.into() });
+            }
+        }
+        self.resolve_online(id)
+    }
+
+    pub fn resolve_online(&self, id: &str) -> Option<AudioStream> {
+        let t = self.track_of(Some(id))?;
+        let Some(vid) = self.audio_video_id(&t) else {
+            log::w("Engine", format!("no YouTube match for {}", t.title));
+            return None;
+        };
+        if let Some((s, at)) = self.streams.lock().unwrap().get(&vid) {
+            if at.elapsed() < Duration::from_secs(3 * 3600) {
+                self.gains.lock().unwrap().insert(id.into(), s.gain_db);
+                return Some(s.clone());
+            }
+        }
+        let s = self.yt.get_audio_stream(&vid)?;
+        self.streams.lock().unwrap().insert(vid, (s.clone(), Instant::now()));
+        self.gains.lock().unwrap().insert(id.into(), s.gain_db);
+        Some(s)
+    }
+
+    /// Looks up a song's audio link ahead of time. Blocks.
+    pub fn prefetch(&self, id: &str) {
+        if self.offline.get().and_then(|o| o.local_file(id)).is_some() {
+            return;
+        }
+        self.resolve_online(id);
+    }
+
+    /// Which YouTube video to take the sound from (album audio for music videos when there is one).
+    fn audio_video_id(&self, t: &Track) -> Option<String> {
+        if let Some(v) = self.found_video.lock().unwrap().get(&t.id()) {
+            return Some(v.clone());
+        }
+        if let (Some(v), false) = (&t.video_id, t.is_video) {
+            return Some(v.clone());
+        }
+        let song = self.yt.find_song_track(&t.artist, &t.title);
+        let pick = match (&song, &t.video_id) {
+            (None, v) => v.clone(),
+            (Some(s), None) => s.video_id.clone(),
+            (Some(s), Some(v)) => if same_song(t, s) { s.video_id.clone() } else { Some(v.clone()) },
+        }?;
+        self.found_video.lock().unwrap().insert(t.id(), pick.clone());
+        Some(pick)
+    }
+
+    pub fn gain_for(&self, id: Option<&str>) -> Option<f32> {
+        self.gains.lock().unwrap().get(id?).copied()
+    }
+
+    /// Drops a cached audio link that stopped working.
+    pub fn forget_stream(&self, id: Option<&str>) {
+        let Some(t) = self.track_of(id) else { return };
+        let v = self.found_video.lock().unwrap().get(&t.id()).cloned().or(t.video_id);
+        if let Some(v) = v {
+            self.streams.lock().unwrap().remove(&v);
+        }
+    }
+
+    /// Songs like t, from YouTube Music's radio. Blocks.
+    pub fn similar_to(&self, t: &Track) -> Vec<Track> {
+        let vid = t.video_id.clone().or_else(|| self.found_video.lock().unwrap().get(&t.id()).cloned());
+        let vid = match vid {
+            Some(v) => v,
+            None => {
+                let Some(v) = self.yt.find_song_track(&t.artist, &t.title).and_then(|f| f.video_id) else { return vec![] };
+                self.found_video.lock().unwrap().insert(t.id(), v.clone());
+                v
+            }
+        };
+        let list = self.yt.similar(&vid);
+        for s in &list {
+            self.remember(s);
+        }
+        list
+    }
+
+    // ---- Likes ---------------------------------------------------------------------------
+
+    pub fn toggle_like(self: &Arc<Self>, t: &Track) {
+        let mut set = self.liked.get();
+        let now_liked = set.insert(t.id()) || {
+            set.remove(&t.id());
+            false
+        };
+        self.prefs.set_liked_ids(&set);
+        self.liked.set(set);
+        let (me, t) = (self.clone(), t.clone());
+        spawn(move || {
+            let mut ok = false;
+            if let (Some(uri), true) = (&t.spotify_uri, me.spotify.signed_in()) {
+                ok |= me.spotify.set_like(uri, now_liked);
+            }
+            let vid = t.video_id.clone().or_else(|| me.found_video.lock().unwrap().get(&t.id()).cloned());
+            if let (Some(v), true) = (vid, me.yt.signed_in()) {
+                if t.spotify_uri.is_none() || !me.spotify.signed_in() {
+                    ok |= me.yt.set_like(&v, now_liked);
+                }
+            }
+            me.status.set(if ok { if now_liked { format!("Liked “{}”", t.title) } else { "Removed like".into() } } else { "Couldn't save the like online".into() });
+        });
+    }
+}

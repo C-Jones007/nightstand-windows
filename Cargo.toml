@@ -22,6 +22,7 @@ windows = { version = "0.61", features = [
     "Storage_Streams",
     "Win32_Security_Cryptography",
     "Win32_Foundation",
+    "Win32_Networking_WinInet",
 ] }
 sha1 = "0.11.0"
 base64 = "0.23.1"
@@ -29,6 +30,7 @@ regex = "1.13.2"
 hex = "0.4.3"
 chrono = "0.4"
 hmac = "0.13"
+fastrand = "2.5.0"
 
 [build-dependencies]
 slint-build = "1"
