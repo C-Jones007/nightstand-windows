@@ -63,6 +63,7 @@ fn self_test() {
 /// Plays your library for 45 seconds and prints what happens (titles and times only).
 fn play_test() {
     let p = audio::player::player();
+    audio::smtc::start();
     p.play();
     for _ in 0..45 {
         std::thread::sleep(std::time::Duration::from_secs(1));
