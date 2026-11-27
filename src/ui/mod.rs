@@ -1,6 +1,7 @@
 //! The window: connects the Slint screens to the engine and the player.
 
 pub mod look;
+mod search;
 
 use crate::audio::player::{player, NowState};
 use crate::core::engine::engine;
@@ -18,6 +19,8 @@ thread_local! {
     static COVERS: RefCell<HashMap<String, Image>> = RefCell::new(HashMap::new());
     /// What each row of the playlist menu does.
     static MENU: RefCell<Vec<MenuAction>> = const { RefCell::new(vec![]) };
+    /// Covers that could not be shown (so they are not fetched again and again).
+    static BAD_COVERS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
 }
 
 /// Covers being downloaded now (so each is fetched once).
@@ -46,11 +49,21 @@ fn cover(url: Option<&str>, again: impl FnOnce() + Send + 'static) -> Image {
     if let Some(img) = COVERS.with(|c| c.borrow().get(url).cloned()) {
         return img;
     }
+    if BAD_COVERS.with(|b| b.borrow().contains(url)) {
+        return Image::default();
+    }
     let path: PathBuf = engine().store.cover_path(url);
     if path.exists() {
-        if let Ok(img) = Image::load_from_path(&path) {
-            COVERS.with(|c| c.borrow_mut().insert(url.to_string(), img.clone()));
-            return img;
+        match Image::load_from_path(&path).or_else(|_| decode_any(&path)) {
+            Ok(img) => {
+                COVERS.with(|c| c.borrow_mut().insert(url.to_string(), img.clone()));
+                return img;
+            }
+            Err(_) => {
+                // On disk but not a picture Slint can read: don't fetch it again and again.
+                BAD_COVERS.with(|b| b.borrow_mut().insert(url.to_string()));
+                return Image::default();
+            }
         }
     }
     let mut f = FETCHING.lock().unwrap();
@@ -69,10 +82,19 @@ fn cover(url: Option<&str>, again: impl FnOnce() + Send + 'static) -> Image {
     Image::default()
 }
 
+/// Reads a picture by its content (some covers are WebP saved as .jpg).
+fn decode_any(path: &std::path::Path) -> Result<Image, ()> {
+    let bytes = std::fs::read(path).map_err(|_| ())?;
+    let img = image::load_from_memory(&bytes).map_err(|_| ())?.into_rgba8();
+    let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(img.as_raw(), img.width(), img.height());
+    Ok(Image::from_rgba8(buf))
+}
+
 pub fn run() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
     look::apply(&ui.global::<Theme>(), &engine().theme.get());
     wire(&ui);
+    search::wire(&ui);
     watch(&ui);
     ui.set_volume(player().volume() as f32);
     ui.run()

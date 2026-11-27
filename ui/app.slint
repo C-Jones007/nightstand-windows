@@ -2,7 +2,8 @@
 // (the Windows layout from the C# app).
 
 import { Theme, Icons, Icon, RoundButton, FlatButton, Bar } from "theme.slint";
-export { Theme }
+import { SearchPage, SearchRow } from "search.slint";
+export { Theme, SearchRow }
 
 export struct SongRow {
     title: string,
@@ -183,6 +184,18 @@ export component AppWindow inherits Window {
     in property <[ListRow]> playlist-rows;
     in property <string> status;
     in-out property <bool> menu-open: false;
+    in property <[SearchRow]> search-rows;
+    in property <bool> search-busy;
+    in property <bool> search-can-go-back;
+    in property <string> search-page-title;
+    in property <string> search-page-info;
+    in property <image> search-page-art;
+    in property <bool> search-page-round;
+    in-out property <string> search-query;
+    callback search-typed(string);
+    callback search-open(int);
+    callback search-back();
+    callback search-play-page();
     property <length> menu-y: 0;
     property <bool> menu-from-bar: false;
 
@@ -382,8 +395,22 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
-                if page != 0: Text {
-                    text: page == 1 ? "Search (coming next)" : page == 2 ? "Settings (coming next)" : "Clock (coming next)";
+                if page == 1: SearchPage {
+                    rows: search-rows;
+                    busy: search-busy;
+                    can-go-back: search-can-go-back;
+                    page-title: search-page-title;
+                    page-info: search-page-info;
+                    page-art: search-page-art;
+                    page-round: search-page-round;
+                    query <=> search-query;
+                    typed(q) => { search-typed(q); }
+                    open(i) => { search-open(i); }
+                    back => { search-back(); }
+                    play-page => { search-play-page(); }
+                }
+                if page >= 2: Text {
+                    text: page == 2 ? "Settings (coming next)" : "Clock (coming next)";
                     color: Theme.muted;
                     font-size: 18px;
                 }

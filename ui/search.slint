@@ -1,0 +1,198 @@
+// Search: your saved songs and playlists at once, then YouTube Music's results. Artists and
+// albums open as their own page (with a back button).
+
+import { Theme, Icons, Icon, RoundButton } from "theme.slint";
+
+export struct SearchRow {
+    // "header", "note", "row"
+    kind: string,
+    title: string,
+    info: string,
+    art: image,
+    round: bool,
+    big: bool,
+    lead: string,
+}
+
+export component SearchPage inherits Rectangle {
+    in property <[SearchRow]> rows;
+    in property <bool> busy;
+    in property <bool> can-go-back;
+    // A page header (artist or album): shown when page-title is not empty.
+    in property <string> page-title;
+    in property <string> page-info;
+    in property <image> page-art;
+    in property <bool> page-round;
+    in-out property <string> query;
+    callback typed(string);
+    callback open(int);
+    callback back();
+    callback play-page();
+
+    VerticalLayout {
+        padding: 24px;
+        spacing: 14px;
+        HorizontalLayout {
+            spacing: 10px;
+            if can-go-back: RoundButton {
+                icon: Icons.back;
+                size: 40px;
+                clicked => { back(); }
+            }
+            Rectangle {
+                height: 42px;
+                border-radius: 21px;
+                background: Theme.surface;
+                border-width: input.has-focus ? 1px : 0px;
+                border-color: Theme.accent;
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    spacing: 10px;
+                    Icon {
+                        text: Icons.search;
+                        color: Theme.muted;
+                        font-size: 15px;
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        input := TextInput {
+                            text <=> query;
+                            color: Theme.text;
+                            font-size: 15px;
+                            vertical-alignment: center;
+                            single-line: true;
+                            selection-background-color: Theme.accent.with-alpha(0.4);
+                            edited => { typed(self.text); }
+                        }
+                        Text {
+                            text: "Search songs, artists, albums or your playlists";
+                            color: Theme.muted;
+                            font-size: 15px;
+                            vertical-alignment: center;
+                            x: 0;
+                            visible: query == "";
+                        }
+                    }
+                    if busy: Text {
+                        text: "…";
+                        color: Theme.muted;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+        if page-title != "": HorizontalLayout {
+            spacing: 18px;
+            height: 132px;
+            Rectangle {
+                width: 120px;
+                height: 120px;
+                border-radius: page-round ? 60px : 12px;
+                clip: true;
+                background: Theme.surface;
+                Image {
+                    source: page-art;
+                    width: parent.width;
+                    height: parent.height;
+                    image-fit: cover;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 6px;
+                Text {
+                    text: page-title;
+                    color: Theme.text;
+                    font-size: 26px;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                Text {
+                    text: page-info;
+                    color: Theme.muted;
+                    font-size: 14px;
+                    overflow: elide;
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    RoundButton {
+                        icon: Icons.play;
+                        filled: true;
+                        size: 44px;
+                        clicked => { play-page(); }
+                    }
+                }
+            }
+        }
+        Flickable {
+            vertical-stretch: 1;
+            content-height: col.preferred-height;
+            col := VerticalLayout {
+                spacing: 2px;
+                for r[i] in rows: Rectangle {
+                    height: r.kind == "header" ? 40px : r.kind == "note" ? 40px : r.big ? 78px : r.art.width == 0 && r.lead != "" ? 46px : 60px;
+                    border-radius: 8px;
+                    background: ta.has-hover && r.kind == "row" ? Theme.surface : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 12px;
+                        if r.kind == "row" && r.lead != "": Text {
+                            text: r.lead;
+                            width: 28px;
+                            color: Theme.muted;
+                            font-size: 13px;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                        if r.kind == "row" && r.lead == "": VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: r.big ? 64px : 48px;
+                                height: r.big ? 64px : 48px;
+                                border-radius: r.round ? self.width / 2 : 6px;
+                                clip: true;
+                                background: Theme.surface;
+                                Icon {
+                                    text: Icons.music;
+                                    color: Theme.muted;
+                                    font-size: 16px;
+                                    visible: r.art.width == 0;
+                                }
+                                Image {
+                                    source: r.art;
+                                    width: parent.width;
+                                    height: parent.height;
+                                    image-fit: cover;
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: r.kind == "header" ? end : center;
+                            padding-bottom: r.kind == "header" ? 4px : 0px;
+                            Text {
+                                text: r.title;
+                                color: r.kind == "note" ? Theme.muted : Theme.text;
+                                font-size: r.kind == "header" ? 17px : r.big ? 17px : 14px;
+                                font-weight: r.kind == "header" ? 600 : 400;
+                                overflow: elide;
+                            }
+                            if r.info != "": Text {
+                                text: r.info;
+                                color: Theme.muted;
+                                font-size: 12.5px;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                    ta := TouchArea {
+                        enabled: r.kind == "row";
+                        mouse-cursor: pointer;
+                        clicked => { open(i); }
+                    }
+                }
+            }
+        }
+    }
+}
