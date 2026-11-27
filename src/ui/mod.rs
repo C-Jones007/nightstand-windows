@@ -10,6 +10,7 @@ mod party;
 mod update;
 mod skindraw;
 pub mod shell;
+mod signin;
 
 use crate::audio::player::{player, NowState};
 use crate::core::engine::engine;

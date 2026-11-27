@@ -258,7 +258,7 @@ fn work_area() -> (f32, f32, f32, f32) {
     }
 }
 
-fn dpi_scale() -> f32 {
+pub(super) fn dpi_scale() -> f32 {
     use windows::Win32::Graphics::Gdi::{GetDC, GetDeviceCaps, ReleaseDC, LOGPIXELSX};
     let d = unsafe {
         let dc = GetDC(None);
@@ -392,6 +392,10 @@ pub fn run_command(ui: &AppWindow, cmd: &str) {
         s if s.starts_with("--scene:") => {
             e.set_clock_scene(if &s[8..] == "none" { "" } else { &s[8..] });
             show_window(ui);
+        }
+        "--signin:youtube" | "--signin:spotify" => {
+            show_window(ui);
+            ui.global::<crate::SettingsState>().invoke_sign_in(cmd.ends_with("spotify"));
         }
         "--bigclock" => {
             show_window(ui);

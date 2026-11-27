@@ -13,4 +13,26 @@ fn main() {
     };
     println!("cargo:rustc-env=NS_BUG_WEBHOOK={}", get("bugWebhook"));
     println!("cargo:rustc-env=NS_REQUEST_WEBHOOK={}", get("requestWebhook"));
+    copy_webview_loader();
+}
+
+/// Puts WebView2Loader.dll (from the webview2-com-sys crate) next to the exe, for the sign-in window.
+fn copy_webview_loader() {
+    let Ok(out) = std::env::var("OUT_DIR") else { return };
+    // OUT_DIR is inside target/<profile>/build/…: the exe is in the folder that holds "build".
+    let Some(exe_dir) = std::path::Path::new(&out).ancestors().find(|p| p.file_name().is_some_and(|n| n == "build")).and_then(|p| p.parent()).map(|p| p.to_path_buf()) else { return };
+    let home = std::env::var("CARGO_HOME").unwrap_or_default();
+    let reg = std::path::Path::new(&home).join("registry").join("src");
+    for idx in std::fs::read_dir(&reg).into_iter().flatten().flatten() {
+        for c in std::fs::read_dir(idx.path()).into_iter().flatten().flatten() {
+            let name = c.file_name().to_string_lossy().to_string();
+            if name.starts_with("webview2-com-sys-") {
+                let dll = c.path().join("x64").join("WebView2Loader.dll");
+                if dll.exists() {
+                    let _ = std::fs::copy(&dll, exe_dir.join("WebView2Loader.dll"));
+                    return;
+                }
+            }
+        }
+    }
 }

@@ -4,7 +4,7 @@ use super::look::{self, color, Palette, SKINS, THEMES};
 use crate::audio::player::player;
 use crate::core::engine::engine;
 use crate::core::schedules::{describe, schedules, NightMode, Schedule};
-use crate::core::{log, startup, updates::{installed_version, updates}};
+use crate::core::{startup, updates::{installed_version, updates}};
 use crate::{AppWindow, NightView, ScheduleView, SettingsState, SwatchView};
 use slint::{ComponentHandle, ModelRc, VecModel, Weak};
 use std::sync::OnceLock;
@@ -158,9 +158,12 @@ pub fn wire(ui: &AppWindow) {
     let st = ui.global::<SettingsState>();
     wire_forms(&st);
     st.on_sign_in(|spotify| {
-        // The sign-in window (WebView2) is ported in a later step.
-        log::i("Settings", format!("sign-in asked for {}", if spotify { "Spotify" } else { "YouTube Music" }));
-        engine().status.set("Sign-in is not in this test version yet.".into());
+        super::signin::open(spotify, || {
+            std::thread::spawn(|| {
+                engine().resync();
+                refresh_later();
+            });
+        });
     });
     st.on_sign_out(|spotify| {
         std::thread::spawn(move || {
