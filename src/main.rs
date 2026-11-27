@@ -31,5 +31,15 @@ fn self_test() {
     if let Some(t) = lib.first() {
         println!("first song id kind: {}", t.id().split(':').next().unwrap_or(""));
     }
+    let http = reqwest::blocking::Client::builder().gzip(true).timeout(std::time::Duration::from_secs(30)).build().unwrap();
+    let yt = core::ytmusic::YtMusic::new(http, std::sync::Arc::new(prefs));
+    let found = yt.search("coldplay viva la vida");
+    println!("search: {} results, first kind {:?}", found.len(), found.first().map(|r| r.kind));
+    if let Some(v) = lib.iter().find_map(|t| t.video_id.clone()) {
+        let s = yt.get_audio_stream(&v);
+        println!("stream: {}", s.map(|s| format!("{} {} bytes gain {:.1}", s.mime, s.content_length, s.gain_db)).unwrap_or("none".into()));
+    }
+    println!("liked on YouTube Music: {}", yt.liked_songs(2000).len());
+    println!("YouTube playlists: {}", yt.playlists().len());
     core::log::i("SelfTest", "ok");
 }
