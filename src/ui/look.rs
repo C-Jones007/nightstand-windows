@@ -16,9 +16,10 @@ pub struct Palette {
     pub dark: bool,
 }
 
-const fn p(name: &'static str, bg: u32, rail: u32, surface: u32, text: u32, muted: u32, accent: u32, on_accent: u32, dark: bool) -> Palette {
+pub const fn palette(name: &'static str, bg: u32, rail: u32, surface: u32, text: u32, muted: u32, accent: u32, on_accent: u32, dark: bool) -> Palette {
     Palette { name, bg, rail, surface, text, muted, accent, on_accent, dark }
 }
+use palette as p;
 
 pub const THEMES: [Palette; 6] = [
     p("Ember", 0xFF111214, 0xFF1A1B1F, 0xFF22242A, 0xFFF3F1EC, 0xFFA9A6A0, 0xFFF28C38, 0xFF111214, true),
@@ -30,6 +31,11 @@ pub const THEMES: [Palette; 6] = [
 ];
 
 pub fn named(n: &str) -> Palette {
+    if let Some(id) = n.strip_prefix("x:") {
+        if let Some(x) = crate::core::extras::extras().theme(id) {
+            return extra_palette(&x);
+        }
+    }
     THEMES.iter().copied().find(|t| t.name == n).unwrap_or(THEMES[0])
 }
 
@@ -72,4 +78,38 @@ pub fn skin_label(id: &str) -> &'static str {
 
 pub fn color(argb: u32) -> Color {
     c(argb)
+}
+
+/// Names of redeemed items, kept for the life of the app (a palette holds a &'static str).
+fn intern(s: &str) -> &'static str {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static NAMES: Mutex<Option<HashMap<String, &'static str>>> = Mutex::new(None);
+    let mut g = NAMES.lock().unwrap();
+    let m = g.get_or_insert_with(HashMap::new);
+    if let Some(v) = m.get(s) {
+        return v;
+    }
+    let v: &'static str = Box::leak(s.to_string().into_boxed_str());
+    m.insert(s.to_string(), v);
+    v
+}
+
+/// The colours of a redeemed theme or skin.
+pub fn extra_palette(item: &crate::core::extras::Item) -> Palette {
+    use crate::core::extras::hex_color;
+    let j = item.json.get("palette");
+    let d = THEMES[0];
+    let get = |k: &str, f: u32| hex_color(j.and_then(|j| j.get(k))).unwrap_or(f);
+    let bg = get("bg", d.bg);
+    let lum = ((bg >> 16) & 255) as f32 * 0.299 + ((bg >> 8) & 255) as f32 * 0.587 + (bg & 255) as f32 * 0.114;
+    p(intern(&item.name), bg, get("rail", d.rail), get("surface", d.surface), get("text", d.text), get("muted", d.muted), get("accent", d.accent), get("onAccent", d.on_accent), lum < 128.0)
+}
+
+/// A skin's label, with redeemed ones starred.
+pub fn skin_label_any(id: &str) -> String {
+    if let Some(x) = id.strip_prefix("x:") {
+        return format!("★ {}", crate::core::extras::extras().skin(x).map(|i| i.name).unwrap_or_else(|| "Special".into()));
+    }
+    skin_label(id).to_string()
 }

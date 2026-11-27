@@ -1,0 +1,319 @@
+// The clock: the strip on the Playing page, the big clock, and the clock menu (face, colour,
+// picture). The pictures are drawn in Rust (src/ui/clock.rs) and handed over as images.
+
+import { Theme, Icons, Icon, RoundButton } from "theme.slint";
+
+export struct FaceChip {
+    label: string,
+    on: bool,
+}
+
+export struct InkDot {
+    color: color,
+    theme: bool,
+    on: bool,
+}
+
+export struct SceneRow {
+    label: string,
+    info: string,
+    art: image,
+    on: bool,
+}
+
+export global ClockState {
+    // 0 = strip picture, 1 = strip clock, 2 = big picture, 3 = big clock
+    in property <image> strip-scene;
+    in property <image> strip-face;
+    in property <image> big-scene;
+    in property <image> big-face;
+    // The clock area's own colours (a picture has its own).
+    in property <color> text;
+    in property <color> muted;
+    in property <color> bg;
+    in property <string> weekday;
+    in property <string> date;
+    in property <string> long-date;
+    in property <string> song;
+    in property <string> hint;
+    in property <int> hint-index;
+    in property <[FaceChip]> faces;
+    in property <[InkDot]> inks;
+    in property <[SceneRow]> scenes;
+    callback resized(int, length, length);
+    callback wheel(float);
+    callback pick-face(int);
+    callback pick-ink(int);
+    callback pick-scene(int);
+}
+
+// An image the size of its box; tells Rust its size so it can draw at that size.
+export component Canvas inherits Rectangle {
+    in property <int> which;
+    in property <image> source;
+    in property <bool> wheel: false;
+    Image {
+        source: root.source;
+        width: parent.width;
+        height: parent.height;
+        image-fit: fill;
+    }
+    init => { ClockState.resized(which, self.width, self.height); }
+    changed width => { ClockState.resized(which, self.width, self.height); }
+    changed height => { ClockState.resized(which, self.width, self.height); }
+    if wheel: TouchArea {
+        scroll-event(e) => {
+            if (e.delta-y != 0) {
+                ClockState.wheel(e.delta-y / 1px);
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+// The clock strip at the left of the Playing page.
+export component ClockStrip inherits Rectangle {
+    callback full-screen();
+    callback open-menu();
+    clip: true;
+    Canvas {
+        which: 0;
+        source: ClockState.strip-scene;
+    }
+    VerticalLayout {
+        padding-left: 26px;
+        padding-right: 26px;
+        padding-top: 18px;
+        padding-bottom: 22px;
+        HorizontalLayout {
+            Text {
+                text: ClockState.weekday;
+                color: ClockState.text.with-alpha(0.8);
+                font-size: 15px;
+                letter-spacing: 1px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            RoundButton {
+                icon: Icons.full-screen;
+                size: 38px;
+                fg: ClockState.muted;
+                clicked => { full-screen(); }
+            }
+            RoundButton {
+                icon: Icons.palette;
+                size: 38px;
+                fg: ClockState.muted;
+                clicked => { open-menu(); }
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            Canvas {
+                which: 1;
+                source: ClockState.strip-face;
+                wheel: true;
+                height: min(parent.height - 24px, 260px);
+            }
+        }
+        HorizontalLayout {
+            Text {
+                text: ClockState.date;
+                color: ClockState.muted;
+                font-size: 13px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            if ClockState.hint != "": Rectangle {
+                height: 26px;
+                width: hint-row.preferred-width + 20px;
+                border-radius: 12px;
+                background: ClockState.bg.with-alpha(0.75);
+                hint-row := HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 8px;
+                    alignment: center;
+                    Text {
+                        text: ClockState.hint;
+                        color: ClockState.text;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                    for f[i] in ClockState.faces: VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 5px;
+                            height: 5px;
+                            border-radius: 2.5px;
+                            background: f.on ? ClockState.text : ClockState.muted.with-alpha(0.5);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The clock filling the window. Click (or Esc) to go back.
+export component BigClock inherits Rectangle {
+    callback leave();
+    callback party();
+    Canvas {
+        which: 2;
+        source: ClockState.big-scene;
+    }
+    TouchArea {
+        clicked => { leave(); }
+    }
+    VerticalLayout {
+        padding: 40px;
+        spacing: 8px;
+        Canvas {
+            which: 3;
+            source: ClockState.big-face;
+            wheel: true;
+            vertical-stretch: 1;
+        }
+        Text {
+            text: ClockState.long-date;
+            color: ClockState.muted;
+            font-size: 22px;
+            horizontal-alignment: center;
+        }
+        if ClockState.song != "": Text {
+            text: ClockState.song;
+            color: ClockState.text.with-alpha(0.75);
+            font-size: 17px;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+    RoundButton {
+        x: parent.width - self.width - 14px;
+        y: 14px;
+        icon: Icons.music;
+        size: 40px;
+        fg: ClockState.muted.with-alpha(0.6);
+        clicked => { party(); }
+    }
+}
+
+// Clock face, clock colour and picture.
+export component ClockMenu inherits Rectangle {
+    callback close();
+    width: 340px;
+    height: col.preferred-height;
+    border-radius: 14px;
+    background: Theme.rail;
+    border-width: 1px;
+    border-color: Theme.muted.with-alpha(0.2);
+    drop-shadow-blur: 24px;
+    drop-shadow-color: #0008;
+    TouchArea { }
+    col := VerticalLayout {
+        padding: 14px;
+        spacing: 8px;
+        Text {
+            text: "Clock face  ·  or scroll on the clock";
+            color: Theme.muted;
+            font-size: 12px;
+        }
+        // 8 faces in two rows of four.
+        Rectangle {
+            height: 66px;
+            for f[i] in ClockState.faces: Rectangle {
+                x: Math.mod(i, 4) * 78px;
+                y: Math.floor(i / 4) * 36px;
+                width: 72px;
+                height: 30px;
+                border-radius: 15px;
+                background: f.on ? Theme.accent : fta.has-hover ? Theme.surface.mix(Theme.text, 85%) : Theme.surface;
+                Text {
+                    text: f.label;
+                    color: f.on ? Theme.on-accent : Theme.text;
+                    font-size: 12.5px;
+                    font-weight: f.on ? 700 : 400;
+                }
+                fta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { ClockState.pick-face(i); }
+                }
+            }
+        }
+        Text {
+            text: "Clock colour";
+            color: Theme.muted;
+            font-size: 12px;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            for d[i] in ClockState.inks: Rectangle {
+                width: 30px;
+                height: 30px;
+                border-radius: 15px;
+                border-width: d.on ? 3px : 1px;
+                border-color: d.on ? Theme.text : Theme.muted.with-alpha(0.4);
+                Rectangle {
+                    width: 20px;
+                    height: 20px;
+                    border-radius: 10px;
+                    background: d.theme ? @linear-gradient(45deg, Theme.text 0%, Theme.accent 100%) : d.color;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { ClockState.pick-ink(i); }
+                }
+            }
+        }
+        Text {
+            text: "Theme";
+            color: Theme.muted;
+            font-size: 12px;
+        }
+        for s[i] in ClockState.scenes: Rectangle {
+            height: 46px;
+            border-radius: 10px;
+            background: s.on ? Theme.accent.with-alpha(0.14) : sta.has-hover ? Theme.surface : transparent;
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        source: s.art;
+                        width: 30px;
+                        height: 30px;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Text {
+                        text: s.label;
+                        color: Theme.text;
+                        font-size: 14px;
+                        font-weight: s.on ? 700 : 400;
+                    }
+                    if s.info != "": Text {
+                        text: s.info;
+                        color: Theme.muted;
+                        font-size: 11.5px;
+                    }
+                }
+                if s.on: Icon {
+                    text: "\u{E73E}";
+                    color: Theme.accent;
+                    font-size: 14px;
+                }
+            }
+            sta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { ClockState.pick-scene(i); }
+            }
+        }
+    }
+}

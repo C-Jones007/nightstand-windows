@@ -1,0 +1,713 @@
+//! Draws the clock faces and the clock pictures (Beach, Night, Campfire, Forest) into a pixel
+//! buffer with tiny-skia. Text is drawn from Segoe UI Variable's glyph outlines (ab_glyph), so
+//! it can be filled or outlined (Neon). Same shapes and sizes as the C# app's ClockView.
+
+use super::look::Palette;
+use ab_glyph::{Font, FontVec, OutlineCurve, VariableFont};
+use chrono::{DateTime, Local, Timelike};
+use tiny_skia::{
+    Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Paint, Path, PathBuilder, Pixmap, Point, RadialGradient, Rect, Shader, SpreadMode, Stroke, Transform,
+};
+
+pub const FACES: [&str; 8] = ["DIGITAL", "ANALOG", "FLIP", "MINIMAL", "NEON", "LED", "RINGS", "WORDS"];
+pub const FACE_LABELS: [&str; 8] = ["Digital", "Analog", "Flip", "Minimal", "Neon", "LED", "Rings", "Words"];
+pub const INKS: [&str; 8] = ["THEME", "WHITE", "AMBER", "RED", "PINK", "VIOLET", "CYAN", "LIME"];
+
+pub fn ink_color(name: &str) -> Option<u32> {
+    Some(match name {
+        "WHITE" => 0xFFF4F4F4,
+        "AMBER" => 0xFFFFB74D,
+        "RED" => 0xFFFF5A5A,
+        "PINK" => 0xFFF48FB1,
+        "VIOLET" => 0xFFB39DDB,
+        "CYAN" => 0xFF4DD0E1,
+        "LIME" => 0xFFC5E86C,
+        _ => return None,
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Scene {
+    None,
+    Beach,
+    Night,
+    Campfire,
+    Forest,
+}
+
+/// The clock pictures: name, scene and the clock area's colours.
+pub fn scenes() -> [(&'static str, Scene, Palette); 4] {
+    use super::look::palette as p;
+    [
+        ("Beach", Scene::Beach, p("Beach", 0xFF1E2A4A, 0x59000000, 0x33FFFFFF, 0xFFFFF8F0, 0xFFEBD9C8, 0xFFFFD166, 0xFF2A1A10, true)),
+        ("Night", Scene::Night, p("Night", 0xFF070B1E, 0x40000000, 0x26FFFFFF, 0xFFEEF2FF, 0xFFA3AED4, 0xFFA9C7FF, 0xFF0A1030, true)),
+        ("Campfire", Scene::Campfire, p("Campfire", 0xFF0B0705, 0x40000000, 0x26FFFFFF, 0xFFFFF1E6, 0xFFD1AE95, 0xFFFF8A3D, 0xFF1A0D05, true)),
+        ("Forest", Scene::Forest, p("Forest", 0xFF0B1A14, 0x40000000, 0x22FFFFFF, 0xFFECF5EE, 0xFFA2BDAB, 0xFF9BD77A, 0xFF0B1A14, true)),
+    ]
+}
+
+/// The clock area's picture and colours for the saved clock_scene (or the theme's).
+pub fn clock_palette(scene_name: &str, theme: &Palette) -> (Scene, Palette) {
+    scenes().into_iter().find(|s| s.0 == scene_name).map(|s| (s.1, s.2)).unwrap_or((Scene::None, *theme))
+}
+
+// ---- Colours ----------------------------------------------------------------------------------
+
+pub(super) fn c(argb: u32) -> Color {
+    Color::from_rgba8((argb >> 16) as u8, (argb >> 8) as u8, argb as u8, (argb >> 24) as u8)
+}
+pub(super) fn ca(argb: u32, alpha: u8) -> Color {
+    c((argb & 0x00FF_FFFF) | ((alpha as u32) << 24))
+}
+pub(super) fn solid(col: Color) -> Paint<'static> {
+    let mut p = Paint::default();
+    p.set_color(col);
+    p.anti_alias = true;
+    p
+}
+pub(super) fn shader_paint(s: Shader<'static>) -> Paint<'static> {
+    Paint { shader: s, anti_alias: true, ..Default::default() }
+}
+pub(super) fn vgrad(y0: f32, y1: f32, stops: &[(f32, u32)]) -> Shader<'static> {
+    let st = stops.iter().map(|(a, col)| GradientStop::new(*a, c(*col))).collect();
+    LinearGradient::new(Point::from_xy(0.0, y0), Point::from_xy(0.0, y1.max(y0 + 0.5)), st, SpreadMode::Pad, Transform::identity()).unwrap_or(Shader::SolidColor(c(stops[0].1)))
+}
+pub(super) fn glow(x: f32, y: f32, r: f32, stops: &[(f32, u32)]) -> Shader<'static> {
+    let st = stops.iter().map(|(a, col)| GradientStop::new(*a, c(*col))).collect();
+    RadialGradient::new(Point::from_xy(x, y), Point::from_xy(x, y), r.max(0.5), st, SpreadMode::Pad, Transform::identity()).unwrap_or(Shader::SolidColor(c(stops[0].1)))
+}
+pub(super) fn circle(x: f32, y: f32, r: f32) -> Option<Path> {
+    PathBuilder::from_circle(x, y, r.max(0.1))
+}
+pub(super) fn fill(pix: &mut Pixmap, path: &Path, paint: &Paint, t: Transform) {
+    pix.fill_path(path, paint, FillRule::Winding, t, None);
+}
+pub(super) fn dot(pix: &mut Pixmap, x: f32, y: f32, r: f32, col: Color, t: Transform) {
+    if let Some(p) = circle(x, y, r) {
+        fill(pix, &p, &solid(col), t);
+    }
+}
+pub(super) fn line(pix: &mut Pixmap, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, col: Color, round: bool, t: Transform) {
+    let mut pb = PathBuilder::new();
+    pb.move_to(x0, y0);
+    pb.line_to(x1, y1);
+    if let Some(p) = pb.finish() {
+        let s = Stroke { width, line_cap: if round { LineCap::Round } else { LineCap::Butt }, ..Default::default() };
+        pix.stroke_path(&p, &solid(col), &s, t, None);
+    }
+}
+pub(super) fn rect(pix: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, paint: &Paint, t: Transform) {
+    if let Some(r) = Rect::from_xywh(x, y, w.max(0.1), h.max(0.1)) {
+        pix.fill_rect(r, paint, t, None);
+    }
+}
+pub(super) fn round_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
+    let r = r.min(w / 2.0).min(h / 2.0);
+    let k = 0.5523 * r;
+    let mut pb = PathBuilder::new();
+    pb.move_to(x + r, y);
+    pb.line_to(x + w - r, y);
+    pb.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
+    pb.line_to(x + w, y + h - r);
+    pb.cubic_to(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h);
+    pb.line_to(x + r, y + h);
+    pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
+    pb.line_to(x, y + r);
+    pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
+    pb.close();
+    pb.finish()
+}
+
+// ---- Text ---------------------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Weight {
+    Thin,
+    Light,
+    Normal,
+    Semi,
+    Bold,
+    Mono,
+    MonoBold,
+}
+
+pub struct Fonts {
+    thin: FontVec,
+    light: FontVec,
+    normal: FontVec,
+    semi: FontVec,
+    bold: FontVec,
+    mono: Option<FontVec>,
+    mono_bold: Option<FontVec>,
+}
+
+impl Fonts {
+    pub fn load() -> Option<Fonts> {
+        let dir = std::path::Path::new(&std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into())).join("Fonts");
+        let make = |wght: f32| -> Option<FontVec> {
+            for name in ["SegUIVar.ttf", "segoeui.ttf"] {
+                if let Ok(bytes) = std::fs::read(dir.join(name)) {
+                    if let Ok(mut f) = FontVec::try_from_vec(bytes) {
+                        f.set_variation(b"wght", wght);
+                        f.set_variation(b"opsz", 36.0);
+                        return Some(f);
+                    }
+                }
+            }
+            None
+        };
+        let mono = |name: &str| std::fs::read(dir.join(name)).ok().and_then(|b| FontVec::try_from_vec(b).ok());
+        Some(Fonts { thin: make(200.0)?, light: make(300.0)?, normal: make(400.0)?, semi: make(600.0)?, bold: make(700.0)?, mono: mono("consola.ttf"), mono_bold: mono("consolab.ttf") })
+    }
+    fn font(&self, w: Weight) -> &FontVec {
+        match w {
+            Weight::Thin => &self.thin,
+            Weight::Light => &self.light,
+            Weight::Normal => &self.normal,
+            Weight::Semi => &self.semi,
+            Weight::Bold => &self.bold,
+            Weight::Mono => self.mono.as_ref().unwrap_or(&self.normal),
+            Weight::MonoBold => self.mono_bold.as_ref().or(self.mono.as_ref()).unwrap_or(&self.bold),
+        }
+    }
+}
+
+/// Text laid out at a size: its outline (at 0,0 = top-left), width, height and baseline.
+pub struct Text {
+    path: Option<Path>,
+    pub width: f32,
+    pub height: f32,
+    pub baseline: f32,
+}
+
+pub fn text(fonts: &Fonts, s: &str, size: f32, w: Weight) -> Text {
+    let f = fonts.font(w);
+    let upem = f.units_per_em().unwrap_or(1000.0);
+    let k = size / upem;
+    let ascent = f.ascent_unscaled() * k;
+    let descent = f.descent_unscaled() * k;
+    let mut pb = PathBuilder::new();
+    let mut x = 0.0f32;
+    let mut prev = None;
+    for ch in s.chars() {
+        let id = f.glyph_id(ch);
+        if let Some(p) = prev {
+            x += f.kern_unscaled(p, id) * k;
+        }
+        if let Some(o) = f.outline(id) {
+            let mut last: Option<(f32, f32)> = None;
+            let tp = |p: ab_glyph::Point| (x + p.x * k, ascent - p.y * k);
+            for cv in &o.curves {
+                let (p0, rest): ((f32, f32), Vec<(f32, f32)>) = match cv {
+                    OutlineCurve::Line(a, b) => (tp(*a), vec![tp(*b)]),
+                    OutlineCurve::Quad(a, b, c2) => (tp(*a), vec![tp(*b), tp(*c2)]),
+                    OutlineCurve::Cubic(a, b, c2, d) => (tp(*a), vec![tp(*b), tp(*c2), tp(*d)]),
+                };
+                if last.map_or(true, |l| (l.0 - p0.0).abs() > 0.01 || (l.1 - p0.1).abs() > 0.01) {
+                    if last.is_some() {
+                        pb.close();
+                    }
+                    pb.move_to(p0.0, p0.1);
+                }
+                match rest.len() {
+                    1 => pb.line_to(rest[0].0, rest[0].1),
+                    2 => pb.quad_to(rest[0].0, rest[0].1, rest[1].0, rest[1].1),
+                    _ => pb.cubic_to(rest[0].0, rest[0].1, rest[1].0, rest[1].1, rest[2].0, rest[2].1),
+                }
+                last = rest.last().copied();
+            }
+            if last.is_some() {
+                pb.close();
+            }
+        }
+        x += f.h_advance_unscaled(id) * k;
+        prev = Some(id);
+    }
+    Text { path: pb.finish(), width: x, height: ascent - descent, baseline: ascent }
+}
+
+/// The width of s at size (no outline built).
+pub fn measure(fonts: &Fonts, s: &str, size: f32, w: Weight) -> f32 {
+    let f = fonts.font(w);
+    let k = size / f.units_per_em().unwrap_or(1000.0);
+    let mut x = 0.0;
+    let mut prev = None;
+    for ch in s.chars() {
+        let id = f.glyph_id(ch);
+        if let Some(p) = prev {
+            x += f.kern_unscaled(p, id) * k;
+        }
+        x += f.h_advance_unscaled(id) * k;
+        prev = Some(id);
+    }
+    x
+}
+
+/// Text cut with "…" to fit max_w (max_w <= 0: no limit).
+pub fn fit(fonts: &Fonts, s: &str, size: f32, w: Weight, max_w: f32) -> Text {
+    if max_w <= 0.0 || measure(fonts, s, size, w) <= max_w {
+        return text(fonts, s, size, w);
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let (mut lo, mut hi) = (0usize, chars.len());
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        let t: String = chars[..mid].iter().collect::<String>().trim_end().to_string() + "…";
+        if measure(fonts, &t, size, w) <= max_w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let t: String = chars[..lo].iter().collect::<String>().trim_end().to_string() + "…";
+    text(fonts, &t, size, w)
+}
+
+pub(super) fn draw_text(pix: &mut Pixmap, t: &Text, x: f32, y: f32, col: Color, base: Transform) {
+    if let Some(p) = &t.path {
+        fill(pix, p, &solid(col), base.pre_translate(x, y));
+    }
+}
+
+pub(super) fn stroke_text(pix: &mut Pixmap, t: &Text, x: f32, y: f32, col: Color, width: f32, base: Transform) {
+    if let Some(p) = &t.path {
+        let s = Stroke { width, line_join: LineJoin::Round, line_cap: LineCap::Round, ..Default::default() };
+        pix.stroke_path(p, &solid(col), &s, base.pre_translate(x, y), None);
+    }
+}
+
+// ---- Faces --------------------------------------------------------------------------------------
+
+/// Remembers what the Flip face showed, to animate digits that change.
+#[derive(Default)]
+pub struct FlipState {
+    shown: [char; 8],
+    at: [Option<std::time::Instant>; 8],
+}
+
+pub struct FaceArgs<'a> {
+    pub face: &'a str,
+    pub ink: &'a str,
+    pub pal: &'a Palette,
+    pub now: DateTime<Local>,
+    pub use_24h: bool,
+    /// Centre the clock (big clock) instead of putting it at the left.
+    pub centered: bool,
+    /// Slide-in after a face change: 0..1 (1 = done) and direction.
+    pub slide: f32,
+    pub slide_dir: f32,
+}
+
+struct Ink {
+    text: u32,
+    accent: u32,
+    muted: u32,
+    surface: u32,
+    bg: u32,
+}
+
+fn ease(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+/// Draws one face filling w × h. Returns true while something is moving (draw again soon).
+pub fn draw_face(pix: &mut Pixmap, fonts: &Fonts, flip: &mut FlipState, a: &FaceArgs) -> bool {
+    let (w, h) = (pix.width() as f32, pix.height() as f32);
+    if w < 4.0 || h < 4.0 {
+        return false;
+    }
+    let p = a.pal;
+    let ink = match ink_color(a.ink) {
+        Some(col) => Ink { text: col, accent: (col & 0x00FF_FFFF) | 0xD900_0000, muted: p.muted, surface: p.surface, bg: p.bg },
+        None => Ink { text: p.text, accent: p.accent, muted: p.muted, surface: p.surface, bg: p.bg },
+    };
+    let now = a.now;
+    let hm = if a.use_24h { now.format("%H:%M").to_string() } else { now.format("%-I:%M").to_string() };
+    let sec = now.format("%S").to_string();
+    let ampm = if a.use_24h { String::new() } else { now.format("%p").to_string() };
+    let mut moving = false;
+    // Slide in after a face change: draw into a layer, then put it down moved and faded.
+    let sliding = a.slide < 1.0;
+    let mut layer = if sliding { Pixmap::new(pix.width(), pix.height()) } else { None };
+    {
+        let target: &mut Pixmap = match layer.as_mut() {
+            Some(l) => l,
+            None => pix,
+        };
+        let t = Transform::identity();
+        let x0 = |cw: f32| if a.centered { (w - cw) / 2.0 } else { 0.0 };
+        match a.face {
+            "MINIMAL" => {
+                let s = (w / (hm.len() as f32 * 0.56 + 0.5)).min(h / 1.05);
+                let big = text(fonts, &hm, s, Weight::Thin);
+                let am = (!ampm.is_empty()).then(|| text(fonts, &format!(" {ampm}"), s * 0.18, Weight::Light));
+                let x = x0(big.width + am.as_ref().map_or(0.0, |m| m.width));
+                let y = (h - big.height) / 2.0;
+                draw_text(target, &big, x, y, c(ink.text), t);
+                if let Some(m) = am {
+                    draw_text(target, &m, x + big.width, y + big.baseline - m.baseline, c(ink.muted), t);
+                }
+            }
+            "NEON" => {
+                let s = (w / (hm.len() as f32 * 0.62 + 0.5)).min(h / 1.1);
+                let ft = text(fonts, &hm, s, Weight::Bold);
+                let tail_s = format!(" {sec}{}", if ampm.is_empty() { String::new() } else { format!(" {ampm}") });
+                let tail = text(fonts, &tail_s, s * 0.22, Weight::Bold);
+                let x = x0(ft.width + tail.width);
+                let y = (h - ft.height) / 2.0;
+                let stroke = (s * 0.035).max(2.0);
+                for (k, al) in [(7.0, 0.08), (4.0, 0.16), (2.2, 0.3)] {
+                    stroke_text(target, &ft, x, y, ca(ink.accent, (al * 255.0) as u8), stroke * k, t);
+                }
+                stroke_text(target, &ft, x, y, c(ink.accent), stroke, t);
+                draw_text(target, &tail, x + ft.width, y + ft.baseline - tail.baseline, c(ink.text), t);
+            }
+            "LED" => led(target, fonts, &ink, w, h, &hm, &ampm, a.centered),
+            "RINGS" => {
+                let size = w.min(h);
+                let ox = if a.centered { (w - size) / 2.0 } else { 0.0 };
+                let (cx, cy) = (ox + size / 2.0, (h - size) / 2.0 + size / 2.0);
+                let stroke = size * 0.075;
+                let (hh, mm, ss) = (now.hour() as f32, now.minute() as f32, now.second() as f32);
+                let vals = [((hh % 12.0 + mm / 60.0) / 12.0, c(ink.accent)), ((mm + ss / 60.0) / 60.0, c(ink.text)), (ss / 60.0, ca(ink.accent, 140))];
+                for (i, (frac, col)) in vals.iter().enumerate() {
+                    let rad = size / 2.0 - stroke / 2.0 - i as f32 * stroke * 1.35;
+                    if let Some(cp) = circle(cx, cy, rad) {
+                        target.stroke_path(&cp, &solid(ca(ink.text, 20)), &Stroke { width: stroke, ..Default::default() }, t, None);
+                    }
+                    arc(target, cx, cy, rad, *frac, stroke, *col);
+                }
+                let ft = text(fonts, &hm, size * 0.17, Weight::Bold);
+                draw_text(target, &ft, cx - ft.width / 2.0, cy - ft.height / 2.0, c(ink.text), t);
+            }
+            "WORDS" => {
+                let (wa, wb) = time_in_words(now.hour() as i32, now.minute() as i32);
+                let longest = wa.len().max(wb.len()).max(5) as f32;
+                let s = (w / (longest * 0.55)).min(h / 2.5);
+                let oc = wb == "o'clock";
+                let ta = text(fonts, &wa, s, if oc { Weight::Bold } else { Weight::Light });
+                let tb = text(fonts, &wb, s, if oc { Weight::Light } else { Weight::Bold });
+                let y = (h - s * 2.2) / 2.0;
+                draw_text(target, &ta, x0(ta.width), y, c(if oc { ink.text } else { ink.muted }), t);
+                draw_text(target, &tb, x0(tb.width), y + s * 1.1, c(if oc { ink.muted } else { ink.text }), t);
+            }
+            "FLIP" => moving |= flip_face(target, fonts, flip, &ink, w, h, &hm, &ampm, a.centered),
+            "ANALOG" => {
+                let size = w.min(h);
+                let ox = if a.centered { (w - size) / 2.0 } else { 0.0 };
+                analog(target, &ink, size, ox, (h - size) / 2.0, now);
+            }
+            _ => {
+                // DIGITAL
+                let s = (w / (hm.len() as f32 * 0.6 + 0.7)).min(h / 1.08);
+                let big = text(fonts, &hm, s, Weight::Bold);
+                let small = text(fonts, &sec, s * 0.28, Weight::Normal);
+                let am = (!ampm.is_empty()).then(|| text(fonts, &ampm, s * 0.2, Weight::Normal));
+                let cw = big.width + s * 0.08 + small.width.max(am.as_ref().map_or(0.0, |m| m.width));
+                let x = x0(cw);
+                let y = (h - big.height) / 2.0;
+                draw_text(target, &big, x, y, c(ink.text), t);
+                let bx = x + big.width + s * 0.08;
+                let base_y = y + big.baseline;
+                draw_text(target, &small, bx, base_y - small.baseline, c(ink.accent), t);
+                if let Some(m) = am {
+                    draw_text(target, &m, bx, base_y - small.baseline - m.height, c(ink.muted), t);
+                }
+            }
+        }
+    }
+    if let Some(l) = layer {
+        let k = 1.0 - ease(a.slide);
+        let paint = tiny_skia::PixmapPaint { opacity: 1.0 - k, ..Default::default() };
+        pix.draw_pixmap((a.slide_dir * w * 0.25 * k) as i32, 0, l.as_ref(), &paint, Transform::identity(), None);
+        moving = true;
+    }
+    moving
+}
+
+fn arc(pix: &mut Pixmap, cx: f32, cy: f32, r: f32, frac: f32, width: f32, col: Color) {
+    if frac <= 0.001 {
+        return;
+    }
+    let s = Stroke { width, line_cap: if frac >= 0.999 { LineCap::Butt } else { LineCap::Round }, ..Default::default() };
+    let steps = (96.0 * frac).ceil().max(2.0) as i32;
+    let mut pb = PathBuilder::new();
+    for i in 0..=steps {
+        let a = frac.min(1.0) * std::f32::consts::TAU * i as f32 / steps as f32 - std::f32::consts::FRAC_PI_2;
+        let (x, y) = (cx + a.cos() * r, cy + a.sin() * r);
+        if i == 0 {
+            pb.move_to(x, y)
+        } else {
+            pb.line_to(x, y)
+        }
+    }
+    if let Some(p) = pb.finish() {
+        pix.stroke_path(&p, &solid(col), &s, Transform::identity(), None);
+    }
+}
+
+const LED_DIGITS: [[u8; 7]; 10] = [
+    [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
+    [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+    [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111],
+    [0b11111, 0b00010, 0b00100, 0b00010, 0b00001, 0b10001, 0b01110],
+    [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
+    [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
+    [0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
+    [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
+    [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
+    [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
+];
+
+fn led(pix: &mut Pixmap, fonts: &Fonts, ink: &Ink, w: f32, h: f32, hm: &str, ampm: &str, centered: bool) {
+    let t = Transform::identity();
+    let units = hm.chars().map(|ch| if ch == ':' { 3.0 } else { 6.0 }).sum::<f32>() - 1.0;
+    let ampm_w = if ampm.is_empty() { 0.0 } else { 4.5 };
+    let pt = (w / (units + ampm_w)).min(h / 7.4);
+    let r = pt * 0.38;
+    let x0 = if centered { (w - pt * (units + ampm_w)) / 2.0 } else { 0.0 };
+    let y0 = (h - pt * 7.0) / 2.0;
+    let mut x = x0;
+    for ch in hm.chars() {
+        if ch == ':' {
+            for row in [2.0, 4.0] {
+                dot(pix, x + pt * 0.5, y0 + pt * (row + 0.5), r, c(ink.accent), t);
+            }
+            x += pt * 3.0;
+            continue;
+        }
+        let rows = LED_DIGITS[ch.to_digit(10).unwrap_or(0) as usize];
+        for (row, bits) in rows.iter().enumerate() {
+            for col in 0..5 {
+                let on = (bits >> (4 - col)) & 1 == 1;
+                dot(pix, x + pt * (col as f32 + 0.5), y0 + pt * (row as f32 + 0.5), r, if on { c(ink.text) } else { ca(ink.text, 18) }, t);
+            }
+        }
+        x += pt * 6.0;
+    }
+    if !ampm.is_empty() {
+        let am = text(fonts, ampm, pt * 1.6, Weight::Bold);
+        draw_text(pix, &am, x - pt + pt * 0.6, y0 + pt * 7.0 - am.height, c(ink.accent), t);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn flip_face(pix: &mut Pixmap, fonts: &Fonts, st: &mut FlipState, ink: &Ink, w: f32, h: f32, hm: &str, ampm: &str, centered: bool) -> bool {
+    let per = 4.0 * 0.74 + 0.4 + 5.0 * 0.06 + if ampm.is_empty() { 0.0 } else { 0.75 };
+    let s = (w / per).min(h / 1.28);
+    let (cw, chh) = (s * 0.74, s * 1.22);
+    let gap = cw * 0.08;
+    let total: f32 = hm.chars().map(|ch| if ch == ':' { s * 0.32 } else { cw }).sum::<f32>() + gap * (hm.chars().count() as f32 - 1.0) + if ampm.is_empty() { 0.0 } else { s * 0.75 };
+    let mut x = if centered { (w - total) / 2.0 } else { 0.0 };
+    let y = (h - chh) / 2.0;
+    let mut animating = false;
+    for (i, ch) in hm.chars().enumerate().take(8) {
+        if ch == ':' {
+            let colon = text(fonts, ":", s * 0.8, Weight::Bold);
+            draw_text(pix, &colon, x + (s * 0.32 - colon.width) / 2.0, y + (chh - colon.height) / 2.0, c(ink.muted), Transform::identity());
+            x += s * 0.32 + gap;
+            continue;
+        }
+        if st.shown[i] != ch {
+            if st.shown[i] != '\0' {
+                st.at[i] = Some(std::time::Instant::now());
+            }
+            st.shown[i] = ch;
+        }
+        let k = st.at[i].map_or(1.0, |t0| ease(t0.elapsed().as_secs_f32() * 1000.0 / 450.0));
+        if k < 1.0 {
+            animating = true;
+        }
+        let (mx, my) = (x + cw / 2.0, y + chh / 2.0);
+        let tr = Transform::from_translate(mx, my).pre_scale(1.0, k.max(0.02)).pre_translate(-mx, -my);
+        if let Some(card) = round_rect(x, y, cw, chh, cw * 0.14) {
+            fill(pix, &card, &solid(c(ink.surface)), tr);
+        }
+        let d = text(fonts, &ch.to_string(), s, Weight::Bold);
+        draw_text(pix, &d, x + (cw - d.width) / 2.0, y + (chh - d.height) / 2.0, c(ink.text), tr);
+        rect(pix, x, y + chh / 2.0 - (chh * 0.01).max(1.0), cw, (chh * 0.02).max(1.0), &solid(ca(ink.bg, 217)), tr);
+        x += cw + gap;
+    }
+    if !ampm.is_empty() {
+        let am = text(fonts, ampm, s * 0.3, Weight::Normal);
+        draw_text(pix, &am, x + cw * 0.1, y + (chh - am.height) / 2.0, c(ink.muted), Transform::identity());
+    }
+    animating
+}
+
+fn analog(pix: &mut Pixmap, ink: &Ink, size: f32, ox: f32, oy: f32, t: DateTime<Local>) {
+    let id = Transform::identity();
+    let r = size / 2.0;
+    let (cx, cy) = (ox + r, oy + r);
+    if let Some(face) = circle(cx, cy, r - r * 0.0125) {
+        fill(pix, &face, &solid(ca(ink.surface, ((ink.surface >> 24) * 140 / 255) as u8)), id);
+        pix.stroke_path(&face, &solid(ca(ink.muted, 90)), &Stroke { width: r * 0.025, ..Default::default() }, id, None);
+    }
+    for i in 0..60 {
+        let a = ((i as f32) * 6.0 - 90.0).to_radians();
+        let big = i % 5 == 0;
+        let (outer, inner) = (r * 0.92, r * if big { 0.78 } else { 0.86 });
+        line(pix, cx + a.cos() * inner, cy + a.sin() * inner, cx + a.cos() * outer, cy + a.sin() * outer, r * if big { 0.035 } else { 0.015 }, if big { c(ink.text) } else { ca(ink.muted, 153) }, true, id);
+    }
+    let hand = |pix: &mut Pixmap, turns: f32, len: f32, width: f32, col: Color, tail: f32| {
+        let a = (turns * 360.0 - 90.0).to_radians();
+        line(pix, cx - a.cos() * r * tail, cy - a.sin() * r * tail, cx + a.cos() * r * len, cy + a.sin() * r * len, r * width, col, true, id);
+    };
+    let sec = t.second() as f32 + t.nanosecond().min(999_999_999) as f32 / 1e9;
+    let min = t.minute() as f32 + sec / 60.0;
+    let hour = (t.hour() % 12) as f32 + min / 60.0;
+    hand(pix, hour / 12.0, 0.5, 0.065, c(ink.text), 0.12);
+    hand(pix, min / 60.0, 0.74, 0.045, c(ink.text), 0.12);
+    hand(pix, t.second() as f32 / 60.0, 0.82, 0.018, c(ink.accent), 0.2);
+    dot(pix, cx, cy, r * 0.05, c(ink.accent), id);
+}
+
+/// "quarter past ten": the time in words, to the nearest five minutes.
+pub fn time_in_words(hour24: i32, minute: i32) -> (String, String) {
+    let names = ["twelve", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven"];
+    let mut m = (minute + 2) / 5 * 5;
+    let mut h = hour24;
+    if m == 60 {
+        m = 0;
+        h += 1;
+    }
+    let next = names[((h + 1) % 12) as usize].to_string();
+    let cur = names[(h % 12) as usize].to_string();
+    let (a, b) = match m {
+        0 => (cur, "o'clock".to_string()),
+        5 => ("five past".into(), cur),
+        10 => ("ten past".into(), cur),
+        15 => ("quarter past".into(), cur),
+        20 => ("twenty past".into(), cur),
+        25 => ("twenty-five past".into(), cur),
+        30 => ("half past".into(), cur),
+        35 => ("twenty-five to".into(), next),
+        40 => ("twenty to".into(), next),
+        45 => ("quarter to".into(), next),
+        50 => ("ten to".into(), next),
+        _ => ("five to".into(), next),
+    };
+    (a, b)
+}
+
+// ---- Scenes -------------------------------------------------------------------------------------
+
+/// Paints the clock area's background: its picture, or the plain colour (rail colour when `rail`).
+pub fn draw_scene(pix: &mut Pixmap, scene: Scene, p: &Palette, use_rail: bool) {
+    let (w, h) = (pix.width() as f32, pix.height() as f32);
+    let id = Transform::identity();
+    pix.fill(c(if scene == Scene::None && use_rail { p.rail } else { p.bg }));
+    let m = w.min(h);
+    let moon = if w > h * 2.0 { (w * 0.64, h * 0.32) } else { (w * 0.9, h * 0.09) };
+    match scene {
+        Scene::None => {}
+        Scene::Beach => {
+            let horizon = h * 0.62;
+            rect(pix, 0.0, 0.0, w, horizon, &shader_paint(vgrad(0.0, horizon, &[(0.0, 0xFF1B2747), (0.45, 0xFF5B4677), (0.8, 0xFFC9705A), (1.0, 0xFFF2A65A)])), id);
+            let (sx, sy) = (w * 0.72, horizon);
+            if let Some(g) = circle(sx, sy, m * 0.45) {
+                fill(pix, &g, &shader_paint(glow(sx, sy, m * 0.45, &[(0.0, 0x88FFC27A), (1.0, 0x00FFC27A)])), id);
+            }
+            dot(pix, sx, sy, m * 0.11, c(0xFFFFC98A), id);
+            rect(pix, 0.0, horizon, w, h * 0.82 - horizon, &shader_paint(vgrad(horizon, h * 0.82, &[(0.0, 0xFF2A5A73), (1.0, 0xFF173A50)])), id);
+            for i in 0..6 {
+                let y = horizon + (h * 0.82 - horizon) * (i as f32 + 0.6) / 6.0;
+                let half = m * (0.10 - i as f32 * 0.012);
+                line(pix, sx - half, y, sx + half, y, m * 0.008, c(0x66FFC98A), false, id);
+            }
+            let mut pb = PathBuilder::new();
+            pb.move_to(0.0, h * 0.84);
+            pb.quad_to(w * 0.3, h * 0.79, w * 0.6, h * 0.83);
+            pb.quad_to(w * 0.85, h * 0.86, w, h * 0.81);
+            pb.line_to(w, h);
+            pb.line_to(0.0, h);
+            pb.close();
+            if let Some(sand) = pb.finish() {
+                fill(pix, &sand, &shader_paint(vgrad(h * 0.79, h, &[(0.0, 0xFF4A3A2E), (1.0, 0xFF2A211D)])), id);
+            }
+        }
+        Scene::Night => {
+            let sky = || shader_paint(vgrad(0.0, h, &[(0.0, 0xFF050816), (0.5, 0xFF0D1433), (1.0, 0xFF1C2656)]));
+            rect(pix, 0.0, 0.0, w, h, &sky(), id);
+            let mut r = fastrand::Rng::with_seed(7);
+            for _ in 0..110 {
+                let (x, y) = (r.f32() * w, r.f32() * h * 0.9);
+                let a = ((0.2 + r.f32() * 0.65) * 255.0) as u8;
+                dot(pix, x, y, m * (0.0015 + r.f32() * 0.0035), Color::from_rgba8(255, 255, 255, a), id);
+            }
+            let mr = m * if w > h * 2.0 { 0.13 } else { 0.045 };
+            if let Some(g) = circle(moon.0, moon.1, mr * 3.5) {
+                fill(pix, &g, &shader_paint(glow(moon.0, moon.1, mr * 3.5, &[(0.0, 0x33C9D6FF), (1.0, 0x00C9D6FF)])), id);
+            }
+            dot(pix, moon.0, moon.1, mr, c(0xE6E9EDFF), id);
+            // The bite out of the moon: paint the sky back over it.
+            if let Some(b) = circle(moon.0 + mr * 0.5, moon.1 - mr * 0.25, mr * 0.9) {
+                fill(pix, &b, &sky(), id);
+            }
+        }
+        Scene::Campfire => {
+            let (fx, fy) = (w * 0.5, h * 1.02);
+            rect(pix, 0.0, 0.0, w, h, &shader_paint(glow(fx, fy, w.max(h) * 0.8, &[(0.0, 0x99FF7A1A), (0.35, 0x55B33A0A), (0.75, 0x1A5A1A05), (1.0, 0x00000000)])), id);
+            let mut r = fastrand::Rng::with_seed(3);
+            for _ in 0..55 {
+                let (x, y) = (w * (0.15 + r.f32() * 0.7), h * (0.25 + r.f32() * 0.75));
+                let warm = if r.bool() { 0xFFFFB347 } else { 0xFFFF6A1A };
+                let a = ((0.25 + r.f32() * 0.6) * 255.0) as u8;
+                dot(pix, x, y, m * (0.002 + r.f32() * 0.004), ca(warm, a), id);
+            }
+            let ly = h * 0.985;
+            line(pix, w * 0.38, ly, w * 0.62, ly - m * 0.05, m * 0.035, c(0xFF2A160C), false, id);
+            line(pix, w * 0.62, ly, w * 0.38, ly - m * 0.05, m * 0.035, c(0xFF331B0E), false, id);
+        }
+        Scene::Forest => {
+            rect(pix, 0.0, 0.0, w, h, &shader_paint(vgrad(0.0, h, &[(0.0, 0xFF0B1F2A), (0.5, 0xFF12302A), (1.0, 0xFF0B1A14)])), id);
+            let mr = m * if w > h * 2.0 { 0.11 } else { 0.04 };
+            if let Some(g) = circle(moon.0, moon.1, mr * 5.5) {
+                fill(pix, &g, &shader_paint(glow(moon.0, moon.1, mr * 5.5, &[(0.0, 0x33E8F5D8), (1.0, 0x00E8F5D8)])), id);
+            }
+            dot(pix, moon.0, moon.1, mr, c(0xB3E8F5D8), id);
+            let mut pines = |seed: u64, base_y: f32, tall: f32, color: u32, count: i32| {
+                let mut r = fastrand::Rng::with_seed(seed);
+                let mut pb = PathBuilder::new();
+                for i in 0..=count {
+                    let x = w * i as f32 / count as f32 + (r.f32() - 0.5) * w / count as f32;
+                    let th = h * tall * (0.6 + r.f32() * 0.5);
+                    let tw = th * 0.38;
+                    for tier in 0..3 {
+                        let top = base_y - th + th * tier as f32 * 0.28;
+                        let bottom = top + th * 0.5;
+                        let half = tw * (0.45 + tier as f32 * 0.28) / 2.0;
+                        pb.move_to(x, top);
+                        pb.line_to(x + half, bottom);
+                        pb.line_to(x - half, bottom);
+                        pb.close();
+                    }
+                }
+                if let Some(path) = pb.finish() {
+                    fill(pix, &path, &solid(c(color)), id);
+                }
+                rect(pix, 0.0, base_y - h * 0.02, w, h - base_y + h * 0.02, &solid(c(color)), id);
+            };
+            pines(11, h * 0.86, 0.32, 0xFF0F2A20, 14);
+            pines(5, h * 0.95, 0.38, 0xFF07140F, 10);
+        }
+    }
+}
+
+/// A small round swatch of a scene or theme (for menus).
+pub fn swatch(scene: Scene, p: &Palette, size: u32) -> Option<Pixmap> {
+    let mut pix = Pixmap::new(size, size)?;
+    let mut inner = Pixmap::new(size, size)?;
+    draw_scene(&mut inner, scene, p, false);
+    let s = size as f32;
+    if scene == Scene::None {
+        dot(&mut inner, s / 2.0, s / 2.0, s * 0.32, c(p.surface), Transform::identity());
+        dot(&mut inner, s / 2.0, s / 2.0, s * 0.18, c(p.accent), Transform::identity());
+    }
+    let pat = tiny_skia::Pattern::new(inner.as_ref(), SpreadMode::Pad, tiny_skia::FilterQuality::Nearest, 1.0, Transform::identity());
+    if let Some(cp) = circle(s / 2.0, s / 2.0, s / 2.0) {
+        fill(&mut pix, &cp, &Paint { shader: pat, anti_alias: true, ..Default::default() }, Transform::identity());
+    }
+    Some(pix)
+}

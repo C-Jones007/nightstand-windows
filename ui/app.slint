@@ -3,8 +3,12 @@
 
 import { Theme, Icons, Icon, RoundButton, FlatButton, Bar } from "theme.slint";
 import { SearchPage, SearchRow } from "search.slint";
+import { ClockStrip, BigClock, ClockMenu, ClockState, FaceChip, InkDot, SceneRow } from "clock.slint";
+import { SkinState, SkinView } from "skins.slint";
+import { PartyState, PartyChooser, PartyView } from "party.slint";
+import { UpdateState, UpdateCard } from "update.slint";
 import { SettingsPage, SettingsState, ScheduleView, NightView, SwatchView } from "settings.slint";
-export { Theme, SearchRow, SettingsState, ScheduleView, NightView, SwatchView }
+export { Theme, SearchRow, ClockState, FaceChip, InkDot, SceneRow, SettingsState, ScheduleView, NightView, SwatchView, SkinState, PartyState, UpdateState }
 
 export struct SongRow {
     title: string,
@@ -157,8 +161,10 @@ component PlaylistMenu inherits Rectangle {
 }
 
 export component AppWindow inherits Window {
-    title: "Nightstand Player";
-    icon: @image-url("../assets/app256.png");
+    in property <string> window-title: "Nightstand Player";
+    in property <image> app-icon: @image-url("../assets/app256.png");
+    title: window-title;
+    icon: app-icon;
     preferred-width: 1180px;
     preferred-height: 680px;
     min-width: 920px;
@@ -170,6 +176,12 @@ export component AppWindow inherits Window {
     in-out property <int> page: 0;
     // Night mode: 1 = normal, lower = dimmer.
     in property <float> brightness: 1;
+    in-out property <bool> big-on: false;
+    in-out property <bool> clock-menu-open: false;
+    callback clock-menu();
+    callback leave-big-clock();
+    callback key(string) -> bool;
+    forward-focus: keys;
     in property <string> song-title: "Nothing playing";
     in property <string> song-artist: "Press play to shuffle your library";
     in property <image> art;
@@ -200,7 +212,7 @@ export component AppWindow inherits Window {
     callback search-back();
     callback search-play-page();
     property <length> menu-y: 0;
-    property <bool> menu-from-bar: false;
+    in-out property <bool> menu-from-bar: false;
 
     callback play-pause();
     callback next();
@@ -217,6 +229,15 @@ export component AppWindow inherits Window {
     callback show-page(int);
     callback big-clock(bool);
 
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.F11) { return key("f11") ? accept : reject; }
+            if (e.text == Key.Escape) { return key("esc") ? accept : reject; }
+            if (e.modifiers.control) { return key("ctrl+" + e.text) ? accept : reject; }
+            if (e.text == " ") { return key(" ") ? accept : reject; }
+            return reject;
+        }
+    }
     VerticalLayout {
         HorizontalLayout {
             vertical-stretch: 1;
@@ -258,7 +279,7 @@ export component AppWindow inherits Window {
                     NavItem {
                         icon: Icons.clock;
                         label: "Clock";
-                        on: page == 3;
+                        on: big-on;
                         clicked => { big-clock(false); }
                     }
                 }
@@ -277,6 +298,24 @@ export component AppWindow inherits Window {
             Rectangle {
                 horizontal-stretch: 1;
                 if page == 0: HorizontalLayout {
+                    ClockStrip {
+                        width: min(420px, (root.width - 84px) * 0.34);
+                        full-screen => { big-clock(true); }
+                        open-menu => { clock-menu(); }
+                    }
+                    if SkinState.kind != "": SkinView {
+                        horizontal-stretch: 1;
+                        playing: root.playing;
+                        liked: root.liked;
+                        play-pause => { root.play-pause(); }
+                        prev => { root.prev(); }
+                        next => { root.next(); }
+                        like => { root.toggle-like(); }
+                        playlists => { root.open-menu(); }
+                        search => { root.show-page(1); }
+                        settings => { root.show-page(2); }
+                    }
+                    if SkinState.kind == "": HorizontalLayout {
                     padding: 28px;
                     spacing: 28px;
                     // The song
@@ -288,7 +327,7 @@ export component AppWindow inherits Window {
                             alignment: center;
                             Cover {
                                 art: root.art;
-                                size: max(90px, min(300px, min((root.width - 84px) * 0.5 - 60px, root.height - 330px)));
+                                size: max(90px, min(300px, min((root.width - 84px - min(420px, (root.width - 84px) * 0.34)) * 0.5 - 60px, root.height - 330px)));
                             }
                         }
                         if from-label != "": HorizontalLayout {
@@ -330,7 +369,7 @@ export component AppWindow inherits Window {
                     }
                     // Up next
                     Rectangle {
-                        width: max(240px, min(380px, parent.width * 0.42));
+                        width: max(240px, min(380px, (root.width - 84px - min(420px, (root.width - 84px) * 0.34) - 56px) * 0.42));
                         background: Theme.rail;
                         border-radius: 12px;
                         VerticalLayout {
@@ -398,6 +437,7 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
+                    }
                 if page == 1: SearchPage {
                     rows: search-rows;
                     busy: search-busy;
@@ -413,11 +453,6 @@ export component AppWindow inherits Window {
                     play-page => { search-play-page(); }
                 }
                 if page == 2: SettingsPage { }
-                if page == 3: Text {
-                    text: "Clock (coming next)";
-                    color: Theme.muted;
-                    font-size: 18px;
-                }
             }
         }
         // ---- Now playing bar ----
@@ -585,6 +620,29 @@ export component AppWindow inherits Window {
         rows: playlist-rows;
         picked(i) => { pick-playlist(i); }
         close => { menu-open = false; }
+    }
+    if big-on: BigClock {
+        leave => { leave-big-clock(); }
+        party => { PartyState.chooser-open = !PartyState.chooser-open; }
+    }
+    if big-on && PartyState.chooser-open: TouchArea {
+        clicked => { PartyState.chooser-open = false; }
+    }
+    if big-on && PartyState.chooser-open: PartyChooser {
+        x: root.width - self.width - 14px;
+        y: 60px;
+    }
+    if UpdateState.shown && !big-on: UpdateCard {
+        x: root.width - self.width - 18px;
+        y: root.height - self.height - 18px;
+    }
+    if PartyState.mode != 0: PartyView { }
+    if clock-menu-open: TouchArea {
+        clicked => { clock-menu-open = false; }
+    }
+    if clock-menu-open: ClockMenu {
+        x: 84px + 20px;
+        y: 66px;
     }
     // Night mode: a dark layer over everything (lets clicks through).
     Rectangle {

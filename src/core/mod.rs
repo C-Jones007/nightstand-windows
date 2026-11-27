@@ -10,3 +10,7 @@ pub mod prop;
 pub mod schedules;
 pub mod startup;
 pub mod updates;
+pub mod offline;
+pub mod extras;
+pub mod bugreports;
+pub mod commands;

@@ -683,6 +683,12 @@ impl Player {
         self.now.set(state);
     }
 
+    /// The last mixed samples and the output rate (for the sound levels).
+    pub fn last_samples_and_rate(&self, n: usize) -> (Vec<f32>, u32) {
+        let m = self.mixer.lock().unwrap();
+        (m.last_samples(n), m.out_rate)
+    }
+
     /// The last mixed samples (for the spectrum bars).
     pub fn last_samples(&self, n: usize) -> Vec<f32> {
         self.mixer.lock().unwrap().last_samples(n)

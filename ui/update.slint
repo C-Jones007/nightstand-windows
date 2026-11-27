@@ -1,0 +1,66 @@
+// A card at the bottom right when a newer version is out.
+
+import { Theme, FlatButton } from "theme.slint";
+
+export global UpdateState {
+    in property <bool> shown;
+    in property <string> version;
+    in property <[string]> changes;
+    in property <string> status;
+    in property <bool> busy;
+    callback later();
+    callback go();
+}
+
+export component UpdateCard inherits Rectangle {
+    width: 340px;
+    height: col.preferred-height;
+    border-radius: 14px;
+    background: Theme.rail;
+    border-width: 1px;
+    border-color: Theme.muted.with-alpha(0.3);
+    drop-shadow-blur: 18px;
+    drop-shadow-offset-y: 3px;
+    drop-shadow-color: #0007;
+    TouchArea { }
+    col := VerticalLayout {
+        padding-left: 18px;
+        padding-right: 18px;
+        padding-top: 14px;
+        padding-bottom: 14px;
+        spacing: 4px;
+        Text {
+            text: "Version " + UpdateState.version + " is ready";
+            color: Theme.text;
+            font-size: 16px;
+            font-weight: 700;
+        }
+        for c in UpdateState.changes: Text {
+            text: "• " + c;
+            color: Theme.muted;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+        if UpdateState.status != "": Text {
+            text: UpdateState.status;
+            color: Theme.muted;
+            font-size: 12px;
+        }
+        HorizontalLayout {
+            padding-top: 8px;
+            spacing: 8px;
+            alignment: end;
+            FlatButton {
+                text: "Later";
+                enabled: !UpdateState.busy;
+                clicked => { UpdateState.later(); }
+            }
+            FlatButton {
+                text: "Update";
+                accent: true;
+                enabled: !UpdateState.busy;
+                clicked => { UpdateState.go(); }
+            }
+        }
+    }
+}

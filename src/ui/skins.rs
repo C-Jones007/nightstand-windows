@@ -1,0 +1,500 @@
+//! The skins on the Playing page: picks the skin, draws it (skindraw) about 30 times a second
+//! while something moves, loads the cover for it, and handles clicks, drags and the wheel.
+
+use super::clockdraw::Fonts;
+use super::look::{self, Palette, SKINS};
+use super::skindraw::{self as sd, Ctx, Hits, Song};
+use crate::audio::levels::{self, BANDS};
+use crate::audio::player::player;
+use crate::core::engine::engine;
+use crate::{AppWindow, SkinState};
+use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, Weak};
+use std::cell::RefCell;
+use std::time::{Duration, Instant};
+use tiny_skia::{Pixmap, Transform};
+
+#[derive(Default)]
+struct St {
+    fonts: Option<Fonts>,
+    /// The still parts of the skin, drawn once (see skindraw::BASE), and what they show.
+    base: Option<Pixmap>,
+    base_key: String,
+    fonts_tried: bool,
+    /// Logical size of the drawing.
+    size: (f32, f32),
+    t: f64,
+    last: Option<Instant>,
+    levels: [f32; BANDS],
+    peaks: [f32; BANDS],
+    spin: f32,
+    arm: f32,
+    cover_url: Option<String>,
+    cover: Option<Pixmap>,
+    cover_checked: Option<Instant>,
+    queue: Vec<(String, String)>,
+    queue_key: (i32, i32),
+    hits: Hits,
+    drag: Option<f32>,
+    /// Keep drawing until then (things settling after a pause).
+    settle_until: Option<Instant>,
+    key: String,
+    /// The redeemed skin's look (id, picture, border, effect, colours).
+    extra: Option<Extra>,
+}
+
+struct Extra {
+    id: String,
+    image: Option<Pixmap>,
+    image_wanted: bool,
+    border: u32,
+    effect: String,
+    colors: Vec<u32>,
+    pal: Palette,
+}
+
+/// A redeemed skin's picture fetched from the web (id, bytes).
+static WEB_IMAGE: std::sync::Mutex<Option<(String, Vec<u8>)>> = std::sync::Mutex::new(None);
+
+fn make_extra(id: &str) -> Option<Extra> {
+    use crate::core::extras::{extras, hex_color, image_bytes};
+    let item = extras().skin(id)?;
+    let pal = look::extra_palette(&item);
+    let skin = item.json.get("skin");
+    let get = |k: &str| skin.and_then(|s| s.get(k));
+    let src = get("image").and_then(|v| v.as_str()).map(str::to_string);
+    let mut image = None;
+    let mut wanted = false;
+    if let Some(src) = src {
+        if src.starts_with("http") {
+            wanted = true;
+            let id = id.to_string();
+            std::thread::spawn(move || {
+                if let Some(b) = image_bytes(&engine().http, Some(&src)) {
+                    *WEB_IMAGE.lock().unwrap() = Some((id, b));
+                }
+            });
+        } else {
+            image = image_bytes(&engine().http, Some(&src)).and_then(|b| decode_pixmap(&b, 1600));
+        }
+    }
+    let colors: Vec<u32> = get("effectColors").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|c| hex_color(Some(c))).collect()).unwrap_or_default();
+    Some(Extra {
+        id: id.to_string(),
+        image,
+        image_wanted: wanted,
+        border: hex_color(get("coverBorder")).unwrap_or(pal.accent),
+        effect: get("effect").and_then(|v| v.as_str()).unwrap_or("none").to_string(),
+        colors: if colors.is_empty() { vec![pal.accent] } else { colors },
+        pal,
+    })
+}
+
+thread_local! {
+    static PERF: RefCell<(u32, f64)> = const { RefCell::new((0, 0.0)) };
+    static ST: RefCell<St> = RefCell::new(St { arm: -1.0, ..Default::default() });
+    static TIMER: Timer = Timer::default();
+}
+
+fn kind() -> String {
+    let s = engine().skin.get();
+    if let Some(id) = s.strip_prefix("x:") {
+        let have = crate::core::extras::extras().items.with(|l| l.iter().any(|x| x.kind == "skin" && x.id == id));
+        return if have { s } else { String::new() };
+    }
+    if SKINS.iter().any(|k| k.id == s && k.id != "NONE") {
+        s
+    } else {
+        String::new()
+    }
+}
+
+fn palette(kind: &str) -> Palette {
+    if let Some(x) = kind.strip_prefix("x:").and_then(|id| crate::core::extras::extras().skin(id)) {
+        return look::extra_palette(&x);
+    }
+    SKINS.iter().find(|k| k.id == kind).and_then(|k| k.palette).unwrap_or_else(|| look::named(&engine().theme.get()))
+}
+
+fn seek_frac(f: f32) {
+    let d = player().now.with(|n| n.duration_ms);
+    if d > 0 {
+        player().seek_to((f.clamp(0.0, 1.0) as f64 * d as f64) as i64);
+    }
+}
+
+fn frac() -> f32 {
+    player().now.with(|n| if n.duration_ms > 0 { (n.position_ms as f32 / n.duration_ms as f32).clamp(0.0, 1.0) } else { 0.0 })
+}
+
+pub fn wire(ui: &AppWindow) {
+    let ss = ui.global::<SkinState>();
+    ss.on_resized(|w, h| ST.with(|s| s.borrow_mut().size = (w, h)));
+    ss.on_wheel(|dy| {
+        let d = player().now.with(|n| n.duration_ms).max(1) as f32;
+        seek_frac(frac() + if dy > 0.0 { 5000.0 } else { -5000.0 } / d);
+        wake();
+    });
+    ss.on_stop(|| {
+        std::thread::spawn(|| {
+            player().pause();
+            player().seek_to(0);
+        });
+    });
+    let weak = ui.as_weak();
+    ss.on_pointer(move |what, x, y| {
+        let Some(ui) = weak.upgrade() else { return };
+        pointer(&ui, what, x, y);
+        wake();
+    });
+    show_kind(ui);
+    let weak = ui.as_weak();
+    engine().skin.on_change(move |_| {
+        let w = weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = w.upgrade() {
+                show_kind(&ui);
+            }
+        });
+    });
+    engine().liked.on_change(|_| {
+        let _ = slint::invoke_from_event_loop(wake);
+    });
+    let weak = ui.as_weak();
+    TIMER.with(|t| t.start(TimerMode::Repeated, Duration::from_millis(33), move || tick(&weak)));
+}
+
+/// Draw again for a moment (after a click or a change).
+fn wake() {
+    ST.with(|s| s.borrow_mut().settle_until = Some(Instant::now() + Duration::from_millis(1500)));
+}
+
+fn show_kind(ui: &AppWindow) {
+    let k = kind();
+    let ss = ui.global::<SkinState>();
+    let p = palette(&k);
+    ss.set_surface(look::color(p.surface));
+    ss.set_text(look::color(p.text));
+    ss.set_accent(look::color(p.accent));
+    ss.set_on_accent(look::color(p.on_accent));
+    ss.set_kind(if k.starts_with("x:") { "EXTRA".into() } else { k.clone().into() });
+    ST.with(|s| s.borrow_mut().extra = None);
+    ST.with(|s| s.borrow_mut().key.clear());
+    wake();
+}
+
+fn pointer(ui: &AppWindow, what: i32, x: f32, y: f32) {
+    let k = kind();
+    let hits = ST.with(|s| s.borrow().hits);
+    match what {
+        0 => {
+            if let Some((sx, sy, sw, sh)) = hits.seek {
+                if x >= sx && x <= sx + sw && y >= sy && y <= sy + sh {
+                    seek_frac((x - sx) / sw);
+                    return;
+                }
+            }
+            if let (Some((cx, cy, r)), "WHEEL") = (hits.wheel, k.as_str()) {
+                let (dx, dy) = (x - cx, y - cy);
+                let d = (dx * dx + dy * dy).sqrt();
+                if d > r {
+                    return;
+                }
+                if d < r * 0.36 {
+                    ui.invoke_play_pause();
+                    return;
+                }
+                // Turning the ring: hold and drag around to seek; a click on a label presses it.
+                ST.with(|s| s.borrow_mut().drag = Some(dy.atan2(dx)));
+                if dy.abs() > dx.abs() {
+                    if dy < 0.0 {
+                        ui.invoke_open_menu();
+                    } else {
+                        ui.invoke_play_pause();
+                    }
+                } else if dx < 0.0 {
+                    ui.invoke_prev();
+                } else {
+                    ui.invoke_next();
+                }
+            }
+        }
+        1 => {
+            let Some((cx, cy, _)) = hits.wheel else { return };
+            let Some(start) = ST.with(|s| s.borrow().drag) else { return };
+            let a = (y - cy).atan2(x - cx);
+            let mut d = a - start;
+            if d > std::f32::consts::PI {
+                d -= 2.0 * std::f32::consts::PI;
+            }
+            if d < -std::f32::consts::PI {
+                d += 2.0 * std::f32::consts::PI;
+            }
+            if d.abs() > 0.15 {
+                seek_frac(frac() + d / (2.0 * std::f32::consts::PI) * 0.25);
+                ST.with(|s| s.borrow_mut().drag = Some(a));
+            }
+        }
+        _ => ST.with(|s| s.borrow_mut().drag = None),
+    }
+}
+
+/// The cover as a pixmap (at most 600 px), if it is on disk.
+fn load_cover(url: &str) -> Option<Pixmap> {
+    let path = engine().store.cover_path(url);
+    decode_pixmap(&std::fs::read(path).ok()?, 600)
+}
+
+/// A picture as a pixmap, at most max pixels on its longer side.
+fn decode_pixmap(bytes: &[u8], max: u32) -> Option<Pixmap> {
+    let mut img = image::load_from_memory(bytes).ok()?;
+    if img.width() > max || img.height() > max {
+        img = img.thumbnail(max, max);
+    }
+    let rgba = img.into_rgba8();
+    let (w, h) = rgba.dimensions();
+    let mut pix = Pixmap::new(w, h)?;
+    for (d, s) in pix.pixels_mut().iter_mut().zip(rgba.pixels()) {
+        let a = s[3] as u16;
+        let m = |v: u8| ((v as u16 * a + 127) / 255) as u8;
+        *d = tiny_skia::PremultipliedColorU8::from_rgba(m(s[0]), m(s[1]), m(s[2]), s[3]).unwrap_or(tiny_skia::PremultipliedColorU8::TRANSPARENT);
+    }
+    Some(pix)
+}
+
+fn tick(weak: &Weak<AppWindow>) {
+    let Some(ui) = weak.upgrade() else { return };
+    let k = kind();
+    if k.is_empty() || ui.get_page() != 0 || ui.get_big_on() {
+        ST.with(|s| s.borrow_mut().last = None);
+        return;
+    }
+    let n = player().now.get();
+    let e = engine();
+    ST.with(|s| {
+        let mut s = s.borrow_mut();
+        let now = Instant::now();
+        let dt = s.last.map_or(0.0, |l| (now - l).as_secs_f64()).min(0.1);
+        s.last = Some(now);
+        let animated = k != "WHEEL" && !(k.starts_with("x:") && s.extra.as_ref().is_some_and(|x| x.effect == "none"));
+        if n.is_playing || !animated {
+            s.t += dt;
+        }
+        // Moving parts.
+        if k == "AMP" {
+            let real = if n.is_playing { levels::read() } else { None };
+            let t = s.t;
+            for i in 0..BANDS {
+                let target = if let Some(r) = real {
+                    r[i]
+                } else if n.is_playing {
+                    let fi = i as f64;
+                    (((t * (3.1 + (i % 5) as f64 * 0.9) + fi * 1.3).sin() * 0.5 + 0.5) * (0.35 + 0.65 * ((t * 1.7 + fi * 0.6).sin() * 0.5 + 0.5)) * (1.0 - fi / (BANDS as f64 * 1.8))) as f32
+                } else {
+                    0.0
+                };
+                s.levels[i] = if target > s.levels[i] { target } else { (s.levels[i] - 0.04).max(0.0) };
+                s.peaks[i] = if s.levels[i] > s.peaks[i] { s.levels[i] } else { (s.peaks[i] - 0.012).max(0.0) };
+            }
+        }
+        if k == "VINYL" {
+            if n.is_playing {
+                s.spin = (s.spin + 200.0 * 0.033) % 360.0;
+            }
+            let target = if n.track.is_none() || (!n.play_when_ready && n.position_ms == 0) {
+                -1.0
+            } else if n.duration_ms > 0 {
+                (n.position_ms as f32 / n.duration_ms as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            if s.arm < 0.0 && target >= 0.0 {
+                s.arm = -0.15;
+            }
+            s.arm += (target - s.arm) * 0.12;
+        }
+        // A redeemed skin's look.
+        if let Some(id) = k.strip_prefix("x:") {
+            if s.extra.as_ref().map_or(true, |x| x.id != id) {
+                s.extra = make_extra(id);
+                s.key.clear();
+            }
+            if let Some(x) = s.extra.as_mut() {
+                if x.image_wanted && x.image.is_none() {
+                    let got = WEB_IMAGE.lock().unwrap().take();
+                    if let Some((wid, b)) = got {
+                        if wid == x.id {
+                            x.image = decode_pixmap(&b, 1600);
+                            x.image_wanted = false;
+                            s.key.clear();
+                        }
+                    }
+                }
+            }
+        }
+        // The cover.
+        let url = n.track.as_ref().and_then(|t| t.art.clone()).filter(|u| !u.is_empty());
+        if url != s.cover_url {
+            s.cover_url = url.clone();
+            s.cover = None;
+            s.cover_checked = None;
+            if let Some(u) = &url {
+                let _ = super::cover(Some(u), || {}); // starts the download if it is not saved yet
+            }
+        }
+        if s.cover.is_none() && s.cover_checked.map_or(true, |c| c.elapsed() > Duration::from_millis(700)) {
+            s.cover_checked = Some(now);
+            if let Some(u) = &s.cover_url {
+                s.cover = load_cover(u);
+                if s.cover.is_some() {
+                    s.key.clear();
+                }
+            }
+        }
+        // The queue for the Amp's playlist window (only read when it moves).
+        if k == "AMP" && s.queue_key != (n.index, n.count) {
+            s.queue_key = (n.index, n.count);
+            let q = player().queue();
+            let start = player().index().max(0) as usize;
+            s.queue = q.iter().skip(start).take(80).map(|t| (t.artist.clone(), t.title.clone())).collect();
+        }
+
+        // Draw only while something moves or changes.
+        let (w, h) = s.size;
+        let scale = ui.window().scale_factor();
+        let (pw, ph) = ((w * scale).round() as u32, (h * scale).round() as u32);
+        if pw == 0 || ph == 0 {
+            return;
+        }
+        let liked = n.track.as_ref().is_some_and(|t| e.liked.with(|l| l.contains(&t.id())));
+        let key = format!("{k}|{pw}x{ph}|{:?}|{}|{}|{}|{}|{}", n.track.as_ref().map(|t| t.id()), n.position_ms / 1000, n.play_when_ready, n.is_playing, liked, n.index);
+        let busy = (n.is_playing && animated) || s.settle_until.is_some_and(|u| now < u);
+        if !busy && key == s.key {
+            return;
+        }
+        if key != s.key && !n.is_playing {
+            s.settle_until = Some(now + Duration::from_millis(3000));
+        }
+        s.key = key;
+        if !s.fonts_tried {
+            s.fonts_tried = true;
+            s.fonts = Fonts::load();
+        }
+        let Some(fonts) = s.fonts.take() else { return };
+        let queue = s.queue.clone();
+        let title = n.track.as_ref().map(|t| t.title.clone()).unwrap_or_else(|| if n.count > 0 { "Loading…".into() } else { "Press play to shuffle your library".into() });
+        let artist = n.track.as_ref().map(|t| t.artist.clone()).unwrap_or_default();
+        let song = Song {
+            title: &title,
+            artist: &artist,
+            is_playing: n.is_playing,
+            play_when_ready: n.play_when_ready,
+            pos_ms: n.position_ms,
+            dur_ms: n.duration_ms,
+            index: n.index,
+            count: n.count,
+            liked,
+            queue: &queue,
+            queue_start: n.index.max(0) as usize,
+        };
+        let t0 = Instant::now();
+        let pal = s.extra.as_ref().filter(|_| k.starts_with("x:")).map(|x| x.pal).unwrap_or_else(|| palette(&k));
+        let (levels, peaks, t, spin, arm) = (s.levels, s.peaks, s.t, s.spin, s.arm);
+        // The parts that stay still are drawn once and kept; each frame starts from a copy.
+        let layered = k != "WHEEL";
+        let base_key = format!(
+            "{k}|{pw}x{ph}|{:?}|{liked}|{}|{}|{}|{}|{}",
+            n.track.as_ref().map(|t| t.id()),
+            n.index,
+            s.queue.len(),
+            s.cover.is_some(),
+            s.extra.as_ref().is_some_and(|x| x.image.is_some()),
+            pal.name
+        );
+        let draw = |pix: &mut Pixmap, layer: u8, s: &St| -> Hits {
+            let mut cx = Ctx { pix, t: Transform::from_scale(scale, scale), k: scale, fonts: &fonts, cover: s.cover.as_ref(), pal, layer };
+            match k.as_str() {
+                "AMP" => sd::amp(&mut cx, w, h, &song, &levels, &peaks, t),
+                "WHEEL" => sd::wheel(&mut cx, w, h, &song),
+                "VINYL" => sd::vinyl(&mut cx, w, h, &song, spin, arm),
+                "CHERRY" => sd::cherry(&mut cx, w, h, &song, t),
+                _ => match &s.extra {
+                    Some(x) => sd::extra(&mut cx, w, h, &song, &sd::ExtraLook { image: x.image.as_ref(), border: x.border, effect: &x.effect, colors: &x.colors }, t),
+                    None => Hits::default(),
+                },
+            }
+        };
+        let pix = if layered {
+            if s.base_key != base_key || s.base.is_none() {
+                let Some(mut b) = Pixmap::new(pw, ph) else {
+                    s.fonts = Some(fonts);
+                    return;
+                };
+                draw(&mut b, sd::BASE, &s);
+                s.base = Some(b);
+                s.base_key = base_key;
+            }
+            let mut pix = s.base.clone().unwrap();
+            s.hits = draw(&mut pix, sd::TOP, &s);
+            pix
+        } else {
+            let Some(mut pix) = Pixmap::new(pw, ph) else {
+                s.fonts = Some(fonts);
+                return;
+            };
+            s.hits = draw(&mut pix, sd::ALL, &s);
+            s.base = None;
+            pix
+        };
+        drop(draw);
+        s.fonts = Some(fonts);
+        let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(pix.data(), pw, ph);
+        ui.global::<SkinState>().set_picture(Image::from_rgba8_premultiplied(buf));
+        PERF.with(|p| {
+            let mut p = p.borrow_mut();
+            p.0 += 1;
+            p.1 += t0.elapsed().as_secs_f64();
+            if p.0 == 90 {
+                crate::core::log::i("Skin", format!("{k} {pw}x{ph}: {:.1} ms a frame", p.1 / 90.0 * 1000.0));
+                *p = (0, 0.0);
+            }
+        });
+    });
+}
+
+/// Times each skin drawn off screen (for finding slow drawing): `--skinbench`.
+pub fn bench() {
+    let Some(fonts) = Fonts::load() else { println!("no fonts"); return };
+    let (w, h) = (983.0f32, 866.0f32);
+    let q: Vec<(String, String)> = (0..20).map(|i| (format!("Artist {i}"), format!("A long song title number {i}"))).collect();
+    let song = Song { title: "Take Me Home", artist: "Someone", is_playing: true, play_when_ready: true, pos_ms: 14_000, dur_ms: 140_000, index: 0, count: 20, liked: true, queue: &q, queue_start: 0 };
+    let levels = [0.5f32; BANDS];
+    let time = |name: &str, f: &mut dyn FnMut()| {
+        let t0 = Instant::now();
+        for _ in 0..20 {
+            f();
+        }
+        println!("{name}: {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0 / 20.0);
+    };
+    time("new pixmap", &mut || {
+        let _ = Pixmap::new(w as u32, h as u32);
+    });
+    for k in ["AMP", "WHEEL", "VINYL", "CHERRY"] {
+        let pal = palette(k);
+        for (lname, layer) in [("still", sd::BASE), ("moving", sd::TOP)] {
+        time(&format!("{k} {lname}"), &mut || {
+            let mut pix = Pixmap::new(w as u32, h as u32).unwrap();
+            let mut cx = Ctx { pix: &mut pix, t: Transform::identity(), k: 1.0, fonts: &fonts, cover: None, pal, layer };
+            match k {
+                "AMP" => sd::amp(&mut cx, w, h, &song, &levels, &levels, 1.0),
+                "WHEEL" => sd::wheel(&mut cx, w, h, &song),
+                "VINYL" => sd::vinyl(&mut cx, w, h, &song, 30.0, 0.3),
+                _ => sd::cherry(&mut cx, w, h, &song, 1.0),
+            };
+        });
+        }
+    }
+    time("copy to slint", &mut || {
+        let pix = Pixmap::new(w as u32, h as u32).unwrap();
+        let _ = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(pix.data(), w as u32, h as u32);
+    });
+}

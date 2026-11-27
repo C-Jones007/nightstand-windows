@@ -22,12 +22,28 @@ fn main() -> Result<(), slint::PlatformError> {
         play_test();
         return Ok(());
     }
+    if args.first().map(String::as_str) == Some("--skinbench") {
+        ui::skin_bench();
+        return Ok(());
+    }
     if args.first().map(String::as_str) == Some("--selftest") {
         self_test();
         return Ok(());
     }
+    // Only one Nightstand Player: a second start hands its command to the first, then quits.
+    let cmd = args.first().cloned().unwrap_or_else(|| "--show".into());
+    if !core::commands::first_instance() {
+        core::commands::send_to_running(&cmd);
+        return Ok(());
+    }
     audio::smtc::start();
-    ui::run()
+    core::offline::start();
+    std::thread::spawn(|| {
+        let e = core::engine::engine();
+        core::extras::extras().refresh_all(&e.http);
+        core::bugreports::send_pending(&e.http);
+    });
+    ui::run(cmd)
 }
 
 /// Checks that the saved settings and library can be read (prints counts only, never secrets).

@@ -1,0 +1,169 @@
+// The skins: a picture drawn in Rust (src/ui/skins.rs) with each skin's buttons on top.
+// A skin takes the place of the song and Up next on the Playing page.
+
+import { Icons, Icon } from "theme.slint";
+
+export global SkinState {
+    // "" = no skin, else AMP, WHEEL, VINYL, CHERRY
+    in property <string> kind;
+    in property <image> picture;
+    // The skin's own colours.
+    in property <color> surface;
+    in property <color> text;
+    in property <color> accent;
+    in property <color> on-accent;
+    callback resized(length, length);
+    // kind: 0 down, 1 move (while held), 2 up
+    callback pointer(int, length, length);
+    callback wheel(float);
+    callback stop();
+}
+
+// A round button in the skin's colours.
+component SkinButton inherits Rectangle {
+    in property <string> icon;
+    in property <length> size: 46px;
+    in property <bool> filled: false;
+    in property <color> bg: transparent;
+    in property <color> fg: SkinState.text;
+    callback clicked();
+    width: size;
+    height: size;
+    border-radius: size / 2;
+    background: filled ? (ta.has-hover ? SkinState.accent.brighter(10%) : SkinState.accent)
+        : (ta.has-hover ? SkinState.surface.brighter(20%) : bg);
+    border-width: filled ? 0 : 1px;
+    border-color: SkinState.text.with-alpha(0.18);
+    Icon {
+        text: icon;
+        font-size: size * 0.4;
+        color: filled ? SkinState.on-accent : fg;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A raised grey button like an old desktop player's.
+component AmpButton inherits Rectangle {
+    in property <string> icon;
+    in property <color> fg: #1A1A24;
+    callback clicked();
+    background: ta.pressed ? #8E8EA2 : @linear-gradient(180deg, #D6D6E2 0%, #9696AA 100%);
+    // Light top-left edge and dark bottom-right edge (swapped while pressed).
+    Rectangle { x: 0; y: 0; width: parent.width; height: 1.5px; background: ta.pressed ? #000A : #FFF8; }
+    Rectangle { x: 0; y: 0; width: 1.5px; height: parent.height; background: ta.pressed ? #000A : #FFF8; }
+    Rectangle { x: 0; y: parent.height - 1.5px; width: parent.width; height: 1.5px; background: ta.pressed ? #FFF8 : #000A; }
+    Rectangle { x: parent.width - 1.5px; y: 0; width: 1.5px; height: parent.height; background: ta.pressed ? #FFF8 : #000A; }
+    Icon {
+        text: icon;
+        font-size: 18px;
+        color: fg;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// The drawn picture; passes clicks, drags and the mouse wheel to Rust.
+component SkinCanvas inherits Rectangle {
+    Image {
+        source: SkinState.picture;
+        width: parent.width;
+        height: parent.height;
+        image-fit: fill;
+    }
+    init => { SkinState.resized(self.width, self.height); }
+    changed width => { SkinState.resized(self.width, self.height); }
+    changed height => { SkinState.resized(self.width, self.height); }
+    ta := TouchArea {
+        mouse-cursor: SkinState.kind == "WHEEL" ? pointer : default;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                SkinState.pointer(0, self.mouse-x, self.mouse-y);
+            } else if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) {
+                SkinState.pointer(2, self.mouse-x, self.mouse-y);
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                SkinState.pointer(1, self.mouse-x, self.mouse-y);
+            }
+        }
+        scroll-event(e) => {
+            if (e.delta-y != 0) {
+                SkinState.wheel(e.delta-y / 1px);
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+export component SkinView inherits Rectangle {
+    in property <bool> playing;
+    in property <bool> liked;
+    callback play-pause();
+    callback prev();
+    callback next();
+    callback like();
+    callback playlists();
+    callback search();
+    callback settings();
+    clip: true;
+
+    if SkinState.kind == "AMP": Rectangle {
+        x: 14px;
+        y: 14px;
+        width: parent.width - 28px;
+        height: parent.height - 28px;
+        SkinCanvas { }
+        HorizontalLayout {
+            x: 16px;
+            y: parent.height - 16px - 44px;
+            width: parent.width - 32px;
+            height: 44px;
+            spacing: 4px;
+            AmpButton { icon: Icons.prev; clicked => { prev(); } }
+            AmpButton { icon: playing ? Icons.pause : Icons.play; clicked => { play-pause(); } }
+            AmpButton { icon: "\u{E71A}"; clicked => { SkinState.stop(); } }
+            AmpButton { icon: Icons.next; clicked => { next(); } }
+            AmpButton { icon: liked ? Icons.heart-fill : Icons.heart; fg: liked ? #0E8A3A : #1A1A24; clicked => { like(); } }
+            AmpButton { icon: Icons.list; clicked => { playlists(); } }
+            AmpButton { icon: Icons.search; clicked => { search(); } }
+            AmpButton { icon: Icons.settings; clicked => { settings(); } }
+        }
+    }
+
+    if SkinState.kind == "WHEEL": SkinCanvas { }
+
+    if SkinState.kind == "VINYL" || SkinState.kind == "CHERRY" || SkinState.kind == "EXTRA": Rectangle {
+        SkinCanvas { }
+        bar := HorizontalLayout {
+            property <bool> right: SkinState.kind == "VINYL";
+            x: right ? parent.width - self.preferred-width - 26px : (parent.width - self.preferred-width) / 2;
+            y: parent.height - 64px - (right ? 22px : 18px);
+            height: 64px;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                SkinButton { icon: liked ? Icons.heart-fill : Icons.heart; fg: liked ? SkinState.accent : SkinState.text; clicked => { like(); } }
+            }
+            VerticalLayout {
+                alignment: center;
+                SkinButton { icon: Icons.prev; bg: bar.right ? SkinState.surface : SkinState.surface.with-alpha(SkinState.kind == "EXTRA" ? 0.85 : 0.8); clicked => { prev(); } }
+            }
+            SkinButton { icon: playing ? Icons.pause : Icons.play; size: 64px; filled: true; clicked => { play-pause(); } }
+            VerticalLayout {
+                alignment: center;
+                SkinButton { icon: Icons.next; bg: bar.right ? SkinState.surface : SkinState.surface.with-alpha(SkinState.kind == "EXTRA" ? 0.85 : 0.8); clicked => { next(); } }
+            }
+            VerticalLayout {
+                alignment: center;
+                SkinButton { icon: Icons.list; clicked => { playlists(); } }
+            }
+        }
+    }
+}

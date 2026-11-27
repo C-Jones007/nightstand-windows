@@ -3,6 +3,13 @@
 pub mod look;
 mod search;
 pub mod settings;
+mod clock;
+mod clockdraw;
+mod skins;
+mod party;
+mod update;
+mod skindraw;
+pub mod shell;
 
 use crate::audio::player::{player, NowState};
 use crate::core::engine::engine;
@@ -91,16 +98,48 @@ fn decode_any(path: &std::path::Path) -> Result<Image, ()> {
     Ok(Image::from_rgba8(buf))
 }
 
-pub fn run() -> Result<(), slint::PlatformError> {
+pub fn skin_bench() {
+    skins::bench();
+}
+
+pub fn run(start: String) -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
     look::apply(&ui.global::<Theme>(), &engine().theme.get());
     wire(&ui);
     search::wire(&ui);
     settings::wire(&ui);
+    clock::wire(&ui);
+    skins::wire(&ui);
+    party::wire(&ui);
+    update::wire(&ui);
+    shell::wire(&ui);
     night(&ui);
     watch(&ui);
     ui.set_volume(player().volume() as f32);
-    ui.run()
+    // Commands from later starts (--play, --skin:AMP …).
+    let w = ui.as_weak();
+    crate::core::commands::listen(move |cmd| {
+        let w = w.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = w.upgrade() {
+                shell::run_command(&ui, &cmd);
+            }
+        });
+    });
+    if start != "--tray" {
+        ui.show()?;
+        shell::restore_bounds(&ui);
+    }
+    // A start-up command (like --skin:AMP) runs once the window is up.
+    if start != "--tray" && start != "--show" {
+        let w = ui.as_weak();
+        slint::Timer::single_shot(std::time::Duration::from_millis(300), move || {
+            if let Some(ui) = w.upgrade() {
+                shell::run_command(&ui, &start);
+            }
+        });
+    }
+    slint::run_event_loop_until_quit()
 }
 
 fn wire(ui: &AppWindow) {
@@ -167,13 +206,6 @@ fn wire(ui: &AppWindow) {
         if let Some(ui) = weak.upgrade() {
             ui.set_menu_open(false);
             ui.set_page(n);
-        }
-    });
-    let weak = ui.as_weak();
-    ui.on_big_clock(move |_full| {
-        if let Some(ui) = weak.upgrade() {
-            ui.set_menu_open(false);
-            ui.set_page(3);
         }
     });
     let weak = ui.as_weak();

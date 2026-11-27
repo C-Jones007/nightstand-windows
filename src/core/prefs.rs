@@ -174,7 +174,7 @@ impl Prefs {
 }
 
 /// Windows' per-user encryption (the same as .NET's ProtectedData, CurrentUser scope).
-mod dpapi {
+pub mod dpapi {
     use windows::Win32::Foundation::{LocalFree, HLOCAL};
     use windows::Win32::Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPT_INTEGER_BLOB};
 

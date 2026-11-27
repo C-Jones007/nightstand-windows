@@ -79,6 +79,10 @@ impl Store {
     pub fn save_genres(&self, m: &HashMap<String, Vec<String>>) { Self::save(&self.dir.join("genres.json"), m) }
 
     pub fn cover_path(&self, url: &str) -> PathBuf {
+        // Offline songs keep their cover next to the song.
+        if let Some(p) = url.strip_prefix("file:///") {
+            return PathBuf::from(p.replace('/', "\\"));
+        }
         self.covers.join(Self::safe_name(url) + ".jpg")
     }
 

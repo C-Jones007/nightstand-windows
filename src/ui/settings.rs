@@ -81,6 +81,19 @@ pub fn refresh(ui: &AppWindow) {
     st.set_crossfade(e.prefs.crossfade_sec() as i32);
     st.set_play_after_close(e.prefs.play_after_close());
     st.set_start_with_windows(e.prefs.start_with_windows());
+    let on = e.prefs.offline_enabled();
+    st.set_offline_on(on);
+    let o = crate::core::offline::offline().state.get();
+    st.set_offline_text(if !on {
+        "Off. Nothing is stored on this computer.".to_string()
+    } else if o.busy {
+        format!("{} songs ready ({} min) · {}", o.songs, o.minutes, o.note)
+    } else if o.songs == 0 {
+        "Will download about 1 h 45 min of your liked songs.".to_string()
+    } else {
+        format!("{} songs ready offline ({} h {} min).", o.songs, o.minutes / 60, o.minutes % 60)
+    }
+    .into());
     let use_24h = e.prefs.use_24h();
     st.set_use_24h(use_24h);
 
@@ -99,14 +112,36 @@ pub fn refresh(ui: &AppWindow) {
     });
 
     let theme = e.theme.get();
-    let themes: Vec<SwatchView> = THEMES.iter().map(|t| swatch(t.name, t.name, "", t, theme == t.name)).collect();
+    let mut themes: Vec<SwatchView> = THEMES.iter().map(|t| swatch(t.name, t.name, "", t, theme == t.name)).collect();
+    for x in crate::core::extras::extras().items.get().iter().filter(|x| x.kind == "theme") {
+        let key = format!("x:{}", x.id);
+        themes.push(swatch(&key, &format!("★ {}", x.name), "", &look::extra_palette(x), theme == key));
+    }
     st.set_themes(ModelRc::new(VecModel::from(themes)));
     let skin = e.skin.get();
     let cur = look::named(&theme);
-    let skins: Vec<SwatchView> = SKINS.iter().map(|k| swatch(k.id, k.label, k.blurb, k.palette.as_ref().unwrap_or(&cur), skin == k.id)).collect();
+    let mut skins: Vec<SwatchView> = SKINS.iter().map(|k| swatch(k.id, k.label, k.blurb, k.palette.as_ref().unwrap_or(&cur), skin == k.id)).collect();
+    for x in crate::core::extras::extras().items.get().iter().filter(|x| x.kind == "skin") {
+        let key = format!("x:{}", x.id);
+        let blurb = if x.blurb.is_empty() { "A special skin.".to_string() } else { x.blurb.clone() };
+        skins.push(swatch(&key, &format!("★ {}", x.name), &blurb, &look::extra_palette(x), skin == key));
+    }
     st.set_skins(ModelRc::new(VecModel::from(skins)));
-    st.set_skin_label(look::skin_label(&skin).into());
+    st.set_skin_label(look::skin_label_any(&skin).into());
 
+    // Redeemed items, report form.
+    let items = crate::core::extras::extras().items.get();
+    st.set_redeem_summary(if items.is_empty() { "Have a code? Unlock a special skin or theme".into() } else { format!("{} special item{} unlocked", items.len(), if items.len() == 1 { "" } else { "s" }).into() });
+    let rows: Vec<SwatchView> = items.iter().map(|x| swatch(&x.id, &format!("★ {} ({})", x.name, x.kind), "", &look::extra_palette(x), false)).collect();
+    st.set_extras(ModelRc::new(VecModel::from(rows)));
+    let f = FORMS.lock().unwrap();
+    st.set_redeem_message(f.redeem_message.clone().into());
+    st.set_redeem_good(f.redeem_good);
+    st.set_redeem_busy(f.redeem_busy);
+    st.set_report_kind(f.report_kind);
+    st.set_report_pictures(f.pictures.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).collect::<Vec<_>>().join(", ").into());
+    st.set_report_status(f.report_status.clone().into());
+    st.set_report_busy(f.report_busy);
     let u = updates();
     st.set_version(installed_version().into());
     st.set_update_message(u.message.get().into());
@@ -121,6 +156,7 @@ fn step_in<T: PartialEq + Copy>(list: &[T], cur: T, d: i32) -> T {
 pub fn wire(ui: &AppWindow) {
     let _ = UI.set(SendWeak(ui.as_weak()));
     let st = ui.global::<SettingsState>();
+    wire_forms(&st);
     st.on_sign_in(|spotify| {
         // The sign-in window (WebView2) is ported in a later step.
         log::i("Settings", format!("sign-in asked for {}", if spotify { "Spotify" } else { "YouTube Music" }));
@@ -170,6 +206,18 @@ pub fn wire(ui: &AppWindow) {
     });
     st.on_set_play_after_close(|v| {
         engine().prefs.set_play_after_close(v);
+        refresh_later();
+    });
+    st.on_set_offline(|v| {
+        engine().prefs.set_offline_enabled(v);
+        std::thread::spawn(move || {
+            let o = crate::core::offline::offline();
+            if v {
+                o.refresh(engine());
+            } else {
+                o.clear();
+            }
+        });
         refresh_later();
     });
     st.on_set_start_with_windows(|v| {
@@ -222,10 +270,12 @@ pub fn wire(ui: &AppWindow) {
     });
     st.on_pick_theme(|name| {
         engine().set_theme(&name);
+        clear_scene_for(&name);
         refresh_later();
     });
     st.on_pick_skin(|id| {
         engine().set_skin(&id);
+        clear_scene_for(&id);
         refresh_later();
     });
     st.on_check_updates(|| {
@@ -244,7 +294,127 @@ pub fn wire(ui: &AppWindow) {
     e.library.on_change(|_| refresh_later());
     e.playlists.on_change(|_| refresh_later());
     e.theme.on_change(|_| refresh_later());
+    crate::core::offline::offline().state.on_change(|_| refresh_later());
     schedules().sleep.on_change(|_| refresh_later());
     schedules().alarm.on_change(|_| refresh_later());
     refresh(ui);
+}
+
+/// What the Redeem and Report forms show (changed from worker threads).
+#[derive(Default)]
+struct Forms {
+    redeem_message: String,
+    redeem_good: bool,
+    redeem_busy: bool,
+    report_kind: i32,
+    pictures: Vec<std::path::PathBuf>,
+    report_status: String,
+    report_busy: bool,
+}
+static FORMS: std::sync::Mutex<Forms> = std::sync::Mutex::new(Forms {
+    redeem_message: String::new(),
+    redeem_good: false,
+    redeem_busy: false,
+    report_kind: 0,
+    pictures: Vec::new(),
+    report_status: String::new(),
+    report_busy: false,
+});
+
+fn wire_forms(st: &SettingsState<'_>) {
+    use crate::core::bugreports::{self, Kind, Sent};
+    use crate::core::extras::{extras, Redeemed};
+    st.on_redeem(|code| {
+        let code = code.trim().to_string();
+        if code.is_empty() || FORMS.lock().unwrap().redeem_busy {
+            return;
+        }
+        {
+            let mut f = FORMS.lock().unwrap();
+            f.redeem_busy = true;
+            f.redeem_good = false;
+            f.redeem_message.clear();
+        }
+        refresh_later();
+        std::thread::spawn(move || {
+            let (r, item) = extras().redeem(&engine().http, &code);
+            let what = item.as_ref().map(|i| (i.name.clone(), i.kind.clone())).unwrap_or_default();
+            let place = if what.1 == "skin" { "Settings → Skins" } else { "Settings → Colours" };
+            let mut f = FORMS.lock().unwrap();
+            f.redeem_busy = false;
+            f.redeem_good = matches!(r, Redeemed::Unlocked | Redeemed::AlreadyHave);
+            f.redeem_message = match r {
+                Redeemed::Unlocked => format!("Unlocked: {} {}! Find it in {place}.", what.0, what.1),
+                Redeemed::AlreadyHave => format!("You already have {}. It's in {place}.", what.0),
+                Redeemed::Invalid => "That code isn't valid. Check it and try again.".into(),
+                Redeemed::NoInternet => "Couldn't connect. Try again when you're online.".into(),
+            };
+            drop(f);
+            refresh_later();
+        });
+    });
+    st.on_remove_extra(|id| {
+        extras().remove(&id);
+        refresh_later();
+    });
+    st.on_set_report_kind(|k| {
+        FORMS.lock().unwrap().report_kind = k;
+        refresh_later();
+    });
+    st.on_report_pick_pictures(|| {
+        let picked = bugreports::pick_pictures();
+        let mut f = FORMS.lock().unwrap();
+        for p in picked {
+            if f.pictures.len() < 4 && !f.pictures.contains(&p) {
+                f.pictures.push(p);
+            }
+        }
+        drop(f);
+        refresh_later();
+    });
+    st.on_report_send(|text, with_log| {
+        let text = text.trim().to_string();
+        let mut f = FORMS.lock().unwrap();
+        if f.report_busy {
+            return;
+        }
+        if text.chars().count() < 3 {
+            f.report_status = "Please write a few words first.".into();
+            drop(f);
+            refresh_later();
+            return;
+        }
+        f.report_busy = true;
+        f.report_status = "Sending…".into();
+        let kind = if f.report_kind == 1 { Kind::Feature } else { Kind::Bug };
+        let pics = f.pictures.clone();
+        drop(f);
+        refresh_later();
+        std::thread::spawn(move || {
+            let r = bugreports::submit(&engine().http, kind, &text, &pics, with_log);
+            let mut f = FORMS.lock().unwrap();
+            f.report_busy = false;
+            f.report_status = match r {
+                Sent::Sent => "Sent. Thank you!".into(),
+                Sent::SavedForLater => "No internet. Saved; it will be sent later.".into(),
+                Sent::Failed => "Couldn't send. Please try again later.".into(),
+            };
+            if r != Sent::Failed {
+                f.pictures.clear();
+            }
+            drop(f);
+            refresh_later();
+        });
+    });
+    crate::core::extras::extras().items.on_change(|_| refresh_later());
+}
+
+/// A redeemed item with its own clock picture takes the clock area over.
+fn clear_scene_for(key: &str) {
+    if let Some(id) = key.strip_prefix("x:") {
+        let has_clock = crate::core::extras::extras().items.with(|l| l.iter().any(|x| x.id == id && x.json.contains_key("clock")));
+        if has_clock {
+            engine().set_clock_scene("");
+        }
+    }
 }

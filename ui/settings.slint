@@ -45,6 +45,8 @@ export global SettingsState {
     in property <bool> play-after-close;
     in property <bool> start-with-windows;
     in property <bool> use-24h;
+    in property <bool> offline-on;
+    in property <string> offline-text;
     in property <ScheduleView> sleep;
     in property <ScheduleView> alarm;
     in property <string> sleep-summary;
@@ -66,6 +68,7 @@ export global SettingsState {
     callback set-play-after-close(bool);
     callback set-start-with-windows(bool);
     callback set-24h(bool);
+    callback set-offline(bool);
     // alarm?, what ("on", "hour", "minute", "day", "fade", "playlist"), value (on/off, step or day index)
     callback schedule(bool, string, int);
     // what ("on", "start", "end", "level", "fade"), value
@@ -73,6 +76,20 @@ export global SettingsState {
     callback pick-theme(string);
     callback pick-skin(string);
     callback check-updates();
+    in property <string> redeem-summary;
+    in property <[SwatchView]> extras;
+    in property <string> redeem-message;
+    in property <bool> redeem-good;
+    in property <bool> redeem-busy;
+    in property <int> report-kind;
+    in property <string> report-pictures;
+    in property <string> report-status;
+    in property <bool> report-busy;
+    callback redeem(string);
+    callback remove-extra(string);
+    callback set-report-kind(int);
+    callback report-pick-pictures();
+    callback report-send(string, bool);
 }
 
 component SectionTitle inherits VerticalLayout {
@@ -523,6 +540,21 @@ export component SettingsPage inherits Rectangle {
                         }
                     }
 
+                // ---- Offline
+                SectionTitle { text: "OFFLINE MUSIC"; }
+                ToggleRow {
+                    label: "Download your liked songs";
+                    on: SettingsState.offline-on;
+                    toggled(v) => { SettingsState.set-offline(v); }
+                }
+                Text {
+                    text: SettingsState.offline-text;
+                    color: Theme.text.with-alpha(0.85);
+                    font-size: 14px;
+                    wrap: word-wrap;
+                }
+                Info { text: "Keeps about 1.5–2 hours of your liked songs on this computer and plays them when there's no internet. A new set is picked every week and last week's songs are deleted (about 130 MB)."; }
+
                 // ---- Colours
                 SectionTitle { text: "COLOURS"; }
                 Info { text: "The colours for the whole app: Settings, search, the clock area and the icon. A skin keeps its own colours on the song side."; }
@@ -620,6 +652,157 @@ export component SettingsPage inherits Rectangle {
                     }
                 }
                 if SettingsState.update-message != "": Info { text: SettingsState.update-message; }
+
+                // ---- Report / request
+                report-fold := Fold {
+                    title: "Report / Request";
+                    summary: "Tell us about a problem, or ask for a feature";
+                }
+                if report-fold.open: VerticalLayout {
+                    spacing: 10px;
+                    property <bool> with-log: true;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Chip { text: "Something is wrong"; on: SettingsState.report-kind == 0; clicked => { SettingsState.set-report-kind(0); } }
+                        Chip { text: "I'd like a feature"; on: SettingsState.report-kind == 1; clicked => { SettingsState.set-report-kind(1); } }
+                    }
+                    Info { text: "Tell us what happened, or what you'd like:"; }
+                    Rectangle {
+                        height: 150px;
+                        border-radius: 10px;
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: report-box.has-focus ? Theme.accent : Theme.muted.with-alpha(0.4);
+                        clip: true;
+                        report-box := TextInput {
+                            x: 10px;
+                            y: 8px;
+                            width: parent.width - 20px;
+                            height: parent.height - 16px;
+                            color: Theme.text;
+                            font-size: 14px;
+                            wrap: word-wrap;
+                            single-line: false;
+                            selection-background-color: Theme.accent.with-alpha(0.4);
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        FlatButton { text: "Add pictures (up to 4)"; clicked => { SettingsState.report-pick-pictures(); } }
+                        Text {
+                            text: SettingsState.report-pictures == "" ? "No pictures" : SettingsState.report-pictures;
+                            color: Theme.muted;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                    ToggleRow {
+                        label: "Include the app's log";
+                        info: "Helps find problems. It has no passwords or cookies.";
+                        on: with-log;
+                        toggled(v) => { with-log = v; }
+                    }
+                    if SettingsState.report-status != "": Info { text: SettingsState.report-status; }
+                    HorizontalLayout {
+                        alignment: start;
+                        FlatButton {
+                            text: SettingsState.report-busy ? "Sending…" : "Send";
+                            accent: true;
+                            enabled: !SettingsState.report-busy;
+                            clicked => {
+                                SettingsState.report-send(report-box.text, with-log);
+                            }
+                        }
+                    }
+                    // Empties the box once a report has gone.
+                    property <bool> busy: SettingsState.report-busy;
+                    changed busy => {
+                        if (!busy && SettingsState.report-status == "Sent. Thank you!") {
+                            report-box.text = "";
+                        }
+                    }
+                }
+
+                // ---- Redeem a code
+                redeem-fold := Fold {
+                    title: "Redeem a code";
+                    summary: SettingsState.redeem-summary;
+                    highlight: SettingsState.extras.length > 0;
+                }
+                if redeem-fold.open: VerticalLayout {
+                    spacing: 10px;
+                    property <string> confirm;
+                    Rectangle {
+                        height: 42px;
+                        border-radius: 10px;
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: code-box.has-focus ? Theme.accent : Theme.muted.with-alpha(0.5);
+                        code-box := TextInput {
+                            x: 12px;
+                            width: parent.width - 24px;
+                            height: parent.height;
+                            color: Theme.text;
+                            font-size: 16px;
+                            vertical-alignment: center;
+                            single-line: true;
+                            selection-background-color: Theme.accent.with-alpha(0.4);
+                            accepted => { SettingsState.redeem(self.text); }
+                        }
+                        if code-box.text == "": Text {
+                            x: 12px;
+                            text: "NS-XXXX-XXXX-XXXX";
+                            color: Theme.muted.with-alpha(0.6);
+                            font-size: 16px;
+                            vertical-alignment: center;
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        FlatButton {
+                            text: SettingsState.redeem-busy ? "Checking…" : "Redeem";
+                            accent: true;
+                            enabled: !SettingsState.redeem-busy;
+                            clicked => { SettingsState.redeem(code-box.text); }
+                        }
+                    }
+                    if SettingsState.redeem-message != "": Text {
+                        text: SettingsState.redeem-message;
+                        color: SettingsState.redeem-good ? Theme.accent : Theme.muted;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                    property <bool> good: SettingsState.redeem-good;
+                    changed good => {
+                        if (good) {
+                            code-box.text = "";
+                        }
+                    }
+                    for x in SettingsState.extras: HorizontalLayout {
+                        spacing: 10px;
+                        Text {
+                            text: x.label;
+                            color: Theme.text;
+                            font-size: 14px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+                        if confirm != x.key: FlatButton { text: "Remove"; clicked => { confirm = x.key; } }
+                        if confirm == x.key: Text {
+                            text: "Take it off this computer? (You can redeem its code again.)";
+                            color: Theme.muted;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                        if confirm == x.key: FlatButton { text: "Remove"; accent: true; clicked => { SettingsState.remove-extra(x.key); confirm = ""; } }
+                        if confirm == x.key: FlatButton { text: "Keep"; clicked => { confirm = ""; } }
+                    }
+                }
             }
         }
     }
