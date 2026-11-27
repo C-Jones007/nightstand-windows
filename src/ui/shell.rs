@@ -413,10 +413,12 @@ pub fn run_command(ui: &AppWindow, cmd: &str) {
         }
         "--settings" => {
             show_window(ui);
+            super::clock::leave_big(ui);
             ui.set_page(2);
         }
         "--search" => {
             show_window(ui);
+            super::clock::leave_big(ui);
             ui.set_page(1);
         }
         "--quit" => {

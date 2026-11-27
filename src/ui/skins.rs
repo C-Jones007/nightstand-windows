@@ -245,7 +245,7 @@ fn load_cover(url: &str) -> Option<Pixmap> {
 }
 
 /// A picture as a pixmap, at most max pixels on its longer side.
-fn decode_pixmap(bytes: &[u8], max: u32) -> Option<Pixmap> {
+pub(super) fn decode_pixmap(bytes: &[u8], max: u32) -> Option<Pixmap> {
     let mut img = image::load_from_memory(bytes).ok()?;
     if img.width() > max || img.height() > max {
         img = img.thumbnail(max, max);

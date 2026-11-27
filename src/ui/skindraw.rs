@@ -93,17 +93,17 @@ fn lgrad(x0: f32, y0: f32, x1: f32, y1: f32, stops: &[(f32, u32)]) -> Shader<'st
     LinearGradient::new(Point::from_xy(x0, y0), Point::from_xy(x1 + 0.01, y1 + 0.01), st, SpreadMode::Pad, Transform::identity()).unwrap_or(Shader::SolidColor(c(stops[0].1)))
 }
 
-fn fill_rect(cx: &mut Ctx, x: f32, y: f32, w: f32, h: f32, col: tiny_skia::Color) {
+pub(super) fn fill_rect(cx: &mut Ctx, x: f32, y: f32, w: f32, h: f32, col: tiny_skia::Color) {
     rect(cx.pix, x, y, w, h, &solid(col), cx.t);
 }
 
-fn fill_round(cx: &mut Ctx, x: f32, y: f32, w: f32, h: f32, r: f32, paint: &Paint) {
+pub(super) fn fill_round(cx: &mut Ctx, x: f32, y: f32, w: f32, h: f32, r: f32, paint: &Paint) {
     if let Some(p) = round_rect(x, y, w, h, r) {
         fill(cx.pix, &p, paint, cx.t);
     }
 }
 
-fn stroke_round(cx: &mut Ctx, x: f32, y: f32, w: f32, h: f32, r: f32, col: tiny_skia::Color, width: f32) {
+pub(super) fn stroke_round(cx: &mut Ctx, x: f32, y: f32, w: f32, h: f32, r: f32, col: tiny_skia::Color, width: f32) {
     if let Some(p) = round_rect(x, y, w, h, r) {
         cx.pix.stroke_path(&p, &solid(col), &Stroke { width, ..Default::default() }, cx.t, None);
     }
@@ -116,17 +116,17 @@ fn stroke_rect(cx: &mut Ctx, x: f32, y: f32, w: f32, h: f32, col: tiny_skia::Col
     }
 }
 
-fn ring(cx: &mut Ctx, x: f32, y: f32, r: f32, col: tiny_skia::Color, width: f32) {
+pub(super) fn ring(cx: &mut Ctx, x: f32, y: f32, r: f32, col: tiny_skia::Color, width: f32) {
     if let Some(p) = circle(x, y, r) {
         cx.pix.stroke_path(&p, &solid(col), &Stroke { width, ..Default::default() }, cx.t, None);
     }
 }
 
-fn put(cx: &mut Ctx, t: &Text, x: f32, y: f32, col: tiny_skia::Color) {
+pub(super) fn put(cx: &mut Ctx, t: &Text, x: f32, y: f32, col: tiny_skia::Color) {
     draw_text(cx.pix, t, x, y, col, cx.t);
 }
 
-fn txt(cx: &Ctx, s: &str, size: f32, w: Weight, max_w: f32) -> Text {
+pub(super) fn txt(cx: &Ctx, s: &str, size: f32, w: Weight, max_w: f32) -> Text {
     if max_w > 0.0 {
         fit(cx.fonts, s, size, w, max_w)
     } else {
@@ -135,7 +135,7 @@ fn txt(cx: &Ctx, s: &str, size: f32, w: Weight, max_w: f32) -> Text {
 }
 
 /// Draws f into the rectangle only (anything outside is cut off).
-fn clipped(cx: &mut Ctx, x: f32, y: f32, w: f32, h: f32, f: impl FnOnce(&mut Ctx)) {
+pub(super) fn clipped(cx: &mut Ctx, x: f32, y: f32, w: f32, h: f32, f: impl FnOnce(&mut Ctx)) {
     let k = cx.k;
     let (px, py) = ((x * k).floor().max(0.0), (y * k).floor().max(0.0));
     let (pw, ph) = (((x + w) * k).ceil() - px, ((y + h) * k).ceil() - py);
@@ -151,7 +151,7 @@ fn clipped(cx: &mut Ctx, x: f32, y: f32, w: f32, h: f32, f: impl FnOnce(&mut Ctx
 }
 
 /// The song's cover cropped to fill the rectangle (a note if there is none).
-fn draw_cover(cx: &mut Ctx, x: f32, y: f32, w: f32, h: f32, radius: f32) {
+pub(super) fn draw_cover(cx: &mut Ctx, x: f32, y: f32, w: f32, h: f32, radius: f32) {
     let Some(path) = round_rect(x, y, w, h, radius) else { return };
     fill(cx.pix, &path, &solid(c(cx.pal.surface)), cx.t);
     if let Some(img) = cx.cover {
@@ -166,7 +166,7 @@ fn draw_cover(cx: &mut Ctx, x: f32, y: f32, w: f32, h: f32, radius: f32) {
 }
 
 /// A music note about size tall, centred on x, y.
-fn note(cx: &mut Ctx, x: f32, y: f32, size: f32, col: tiny_skia::Color) {
+pub(super) fn note(cx: &mut Ctx, x: f32, y: f32, size: f32, col: tiny_skia::Color) {
     let r = size * 0.2;
     dot(cx.pix, x - r * 0.6, y + size * 0.3, r, col, cx.t);
     line(cx.pix, x - r * 0.6 + r * 0.9, y + size * 0.3, x - r * 0.6 + r * 0.9, y - size * 0.45, size * 0.08, col, false, cx.t);
@@ -174,7 +174,7 @@ fn note(cx: &mut Ctx, x: f32, y: f32, size: f32, col: tiny_skia::Color) {
 }
 
 /// Play (a triangle) or pause (two bars), size tall, left edge at x, centred on y.
-fn play_glyph(cx: &mut Ctx, x: f32, y: f32, size: f32, playing: bool, col: tiny_skia::Color) {
+pub(super) fn play_glyph(cx: &mut Ctx, x: f32, y: f32, size: f32, playing: bool, col: tiny_skia::Color) {
     if playing {
         let mut pb = PathBuilder::new();
         pb.move_to(x, y - size / 2.0);
@@ -191,7 +191,7 @@ fn play_glyph(cx: &mut Ctx, x: f32, y: f32, size: f32, playing: bool, col: tiny_
 }
 
 /// Skip back (dir -1) or forward (dir 1): two triangles and a bar, centred on x, y.
-fn skip_glyph(cx: &mut Ctx, x: f32, y: f32, size: f32, dir: f32, col: tiny_skia::Color) {
+pub(super) fn skip_glyph(cx: &mut Ctx, x: f32, y: f32, size: f32, dir: f32, col: tiny_skia::Color) {
     let h = size / 2.0;
     let mut pb = PathBuilder::new();
     for off in [-size * 0.45, 0.0] {
@@ -208,7 +208,7 @@ fn skip_glyph(cx: &mut Ctx, x: f32, y: f32, size: f32, dir: f32, col: tiny_skia:
     fill_rect(cx, bx, y - h, size * 0.1, size, col);
 }
 
-fn heart(cx: &mut Ctx, x: f32, y: f32, s: f32, col: tiny_skia::Color) {
+pub(super) fn heart(cx: &mut Ctx, x: f32, y: f32, s: f32, col: tiny_skia::Color) {
     let mut pb = PathBuilder::new();
     pb.move_to(x + s / 2.0, y + s * 0.95);
     pb.cubic_to(x - s * 0.1, y + s * 0.5, x, y - s * 0.05, x + s * 0.27, y + s * 0.05);

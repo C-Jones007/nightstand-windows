@@ -44,6 +44,8 @@ export global SettingsState {
     in property <int> crossfade;
     in property <bool> play-after-close;
     in property <bool> start-with-windows;
+    in property <bool> taskbar-player;
+    in property <bool> windows-widgets-on;
     in property <bool> use-24h;
     in property <bool> offline-on;
     in property <string> offline-text;
@@ -67,6 +69,8 @@ export global SettingsState {
     callback set-crossfade(int);
     callback set-play-after-close(bool);
     callback set-start-with-windows(bool);
+    callback set-taskbar-player(bool);
+    callback open-taskbar-settings();
     callback set-24h(bool);
     callback set-offline(bool);
     // alarm?, what ("on", "hour", "minute", "day", "fade", "playlist"), value (on/off, step or day index)
@@ -467,6 +471,23 @@ export component SettingsPage inherits Rectangle {
                     info: "Starts quietly in the taskbar corner when you sign in to Windows, so the widget, sleep timer and alarm work.";
                     on: SettingsState.start-with-windows;
                     toggled(v) => { SettingsState.set-start-with-windows(v); }
+                }
+                ToggleRow {
+                    label: "Player on the taskbar";
+                    info: "Shows the song in the bottom-left corner of the taskbar, where Windows' weather widget sits: the cover, the name, playing or paused, and a heart when liked. Point at it to open a player with the time, previous / play / next, like and repeat.";
+                    on: SettingsState.taskbar-player;
+                    toggled(v) => { SettingsState.set-taskbar-player(v); }
+                }
+                if SettingsState.taskbar-player && SettingsState.windows-widgets-on: HorizontalLayout {
+                    spacing: 12px;
+                    Info {
+                        text: "Windows' Widgets (weather) button is still on, under the player. Turn off \"Widgets\" in the taskbar settings to give the player its place.";
+                        horizontal-stretch: 1;
+                    }
+                    Chip {
+                        text: "Taskbar settings";
+                        clicked => { SettingsState.open-taskbar-settings(); }
+                    }
                 }
 
                 // ---- Sleep & alarm

@@ -11,6 +11,7 @@ mod update;
 mod skindraw;
 pub mod shell;
 mod signin;
+pub mod taskbar;
 
 use crate::audio::player::{player, NowState};
 use crate::core::engine::engine;
@@ -114,6 +115,7 @@ pub fn run(start: String) -> Result<(), slint::PlatformError> {
     party::wire(&ui);
     update::wire(&ui);
     shell::wire(&ui);
+    taskbar::set_enabled(crate::core::engine::engine().prefs.taskbar_player());
     night(&ui);
     watch(&ui);
     ui.set_volume(player().volume() as f32);

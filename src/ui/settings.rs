@@ -81,6 +81,8 @@ pub fn refresh(ui: &AppWindow) {
     st.set_crossfade(e.prefs.crossfade_sec() as i32);
     st.set_play_after_close(e.prefs.play_after_close());
     st.set_start_with_windows(e.prefs.start_with_windows());
+    st.set_taskbar_player(e.prefs.taskbar_player());
+    st.set_windows_widgets_on(super::taskbar::windows_widgets_on());
     let on = e.prefs.offline_enabled();
     st.set_offline_on(on);
     let o = crate::core::offline::offline().state.get();
@@ -209,6 +211,16 @@ pub fn wire(ui: &AppWindow) {
     });
     st.on_set_play_after_close(|v| {
         engine().prefs.set_play_after_close(v);
+        refresh_later();
+    });
+    st.on_set_taskbar_player(|v| {
+        engine().prefs.set_taskbar_player(v);
+        super::taskbar::set_enabled(v);
+        refresh_later();
+    });
+    // Only opens Windows' taskbar settings page; the user changes Widgets there.
+    st.on_open_taskbar_settings(|| {
+        let _ = std::process::Command::new("explorer").arg("ms-settings:taskbar").spawn();
         refresh_later();
     });
     st.on_set_offline(|v| {
