@@ -1,0 +1,406 @@
+//! The window: connects the Slint screens to the engine and the player.
+
+pub mod look;
+
+use crate::audio::player::{player, NowState};
+use crate::core::engine::engine;
+use crate::core::track::{Playlist, Source, Track};
+use crate::{AppWindow, ListRow, SongRow, Theme};
+use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel, Weak};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Mutex;
+
+thread_local! {
+    /// Covers already decoded, by URL (UI thread only).
+    static COVERS: RefCell<HashMap<String, Image>> = RefCell::new(HashMap::new());
+    /// What each row of the playlist menu does.
+    static MENU: RefCell<Vec<MenuAction>> = const { RefCell::new(vec![]) };
+}
+
+/// Covers being downloaded now (so each is fetched once).
+static FETCHING: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+#[derive(Clone)]
+enum MenuAction {
+    None,
+    Resync,
+    NoPlaylist,
+    Open(Playlist),
+}
+
+fn mmss(ms: i64) -> String {
+    if ms <= 0 {
+        return "0:00".into();
+    }
+    let s = ms / 1000;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// The cover for url if it is on disk already; otherwise starts downloading it and calls
+/// `again` on the UI thread when it is there.
+fn cover(url: Option<&str>, again: impl FnOnce() + Send + 'static) -> Image {
+    let Some(url) = url.filter(|u| !u.is_empty()) else { return Image::default() };
+    if let Some(img) = COVERS.with(|c| c.borrow().get(url).cloned()) {
+        return img;
+    }
+    let path: PathBuf = engine().store.cover_path(url);
+    if path.exists() {
+        if let Ok(img) = Image::load_from_path(&path) {
+            COVERS.with(|c| c.borrow_mut().insert(url.to_string(), img.clone()));
+            return img;
+        }
+    }
+    let mut f = FETCHING.lock().unwrap();
+    let set = f.get_or_insert_with(HashSet::new);
+    if set.insert(url.to_string()) {
+        let url = url.to_string();
+        std::thread::spawn(move || {
+            let e = engine();
+            let ok = e.store.cover(&e.http, Some(&url)).is_some();
+            FETCHING.lock().unwrap().as_mut().map(|s| s.remove(&url));
+            if ok {
+                let _ = slint::invoke_from_event_loop(again);
+            }
+        });
+    }
+    Image::default()
+}
+
+pub fn run() -> Result<(), slint::PlatformError> {
+    let ui = AppWindow::new()?;
+    look::apply(&ui.global::<Theme>(), &engine().theme.get());
+    wire(&ui);
+    watch(&ui);
+    ui.set_volume(player().volume() as f32);
+    ui.run()
+}
+
+fn wire(ui: &AppWindow) {
+    let p = player();
+    ui.on_play_pause(move || {
+        std::thread::spawn(|| player().toggle_play());
+    });
+    ui.on_next(|| {
+        std::thread::spawn(|| player().next());
+    });
+    ui.on_prev(|| {
+        std::thread::spawn(|| player().previous());
+    });
+    ui.on_shuffle(|| {
+        std::thread::spawn(|| {
+            let e = engine();
+            e.active_playlist.set(None);
+            let l = e.shuffled_library();
+            if !l.is_empty() {
+                player().set_queue(l, 0, true);
+            }
+        });
+    });
+    ui.on_toggle_repeat(|| player().toggle_repeat());
+    ui.on_toggle_like(|| {
+        if let Some(t) = player().now.get().track {
+            engine().toggle_like(&t);
+        }
+    });
+    ui.on_seek(|v| {
+        let d = player().now.get().duration_ms;
+        if d > 0 {
+            player().seek_to((v as f64 * d as f64) as i64);
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_set_volume(move |v| {
+        player().set_volume(v as f64);
+        if let Some(ui) = weak.upgrade() {
+            ui.set_muted(v <= 0.001);
+        }
+    });
+    let weak = ui.as_weak();
+    let before_mute = Rc::new(RefCell::new(0.8f32));
+    ui.on_toggle_mute(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let v = if ui.get_volume() > 0.001 {
+            *before_mute.borrow_mut() = ui.get_volume();
+            0.0
+        } else {
+            *before_mute.borrow()
+        };
+        ui.set_volume(v);
+        ui.set_muted(v <= 0.001);
+        player().set_volume(v as f64);
+    });
+    ui.on_jump(move |i| {
+        let start = player().index().max(0) as usize;
+        let at = start + i as usize;
+        std::thread::spawn(move || player().jump_to(at));
+    });
+    let weak = ui.as_weak();
+    ui.on_show_page(move |n| {
+        if let Some(ui) = weak.upgrade() {
+            ui.set_menu_open(false);
+            ui.set_page(n);
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_big_clock(move |_full| {
+        if let Some(ui) = weak.upgrade() {
+            ui.set_menu_open(false);
+            ui.set_page(3);
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_open_menu(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let open = !ui.get_menu_open();
+        ui.set_menu_open(open);
+        if open {
+            build_menu(&ui);
+            std::thread::spawn(|| engine().load_playlists(false));
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_pick_playlist(move |i| {
+        let Some(ui) = weak.upgrade() else { return };
+        let action = MENU.with(|m| m.borrow().get(i as usize).cloned()).unwrap_or(MenuAction::None);
+        match action {
+            MenuAction::None => {}
+            MenuAction::Resync => {
+                engine().resync();
+                build_menu(&ui);
+            }
+            MenuAction::NoPlaylist => {
+                ui.set_menu_open(false);
+                std::thread::spawn(|| {
+                    let e = engine();
+                    e.active_playlist.set(None);
+                    let l = e.shuffled_library();
+                    if !l.is_empty() {
+                        player().set_queue(l, 0, true);
+                    }
+                });
+            }
+            MenuAction::Open(pl) => {
+                ui.set_menu_open(false);
+                std::thread::spawn(move || {
+                    let e = engine();
+                    let items = e.playlist_queue(&pl);
+                    if items.is_empty() {
+                        e.status.set(format!("“{}” has no songs I can play", pl.name));
+                        return;
+                    }
+                    e.active_playlist.set(Some(pl));
+                    player().set_queue(items, 0, true);
+                });
+            }
+        }
+    });
+    let _ = p;
+}
+
+fn build_menu(ui: &AppWindow) {
+    let e = engine();
+    let mut rows: Vec<ListRow> = vec![];
+    let mut actions: Vec<MenuAction> = vec![];
+    let row = |kind: &str, title: &str, info: &str, art: Image, selected: bool, enabled: bool| ListRow {
+        kind: kind.into(),
+        title: title.into(),
+        info: info.into(),
+        art,
+        selected,
+        enabled,
+    };
+    let working = e.syncing.get() || e.playlists_loading.get() || e.genres_busy.get();
+    let info = if e.syncing.get() {
+        "Reading your likes"
+    } else if e.playlists_loading.get() {
+        "Reading your playlists"
+    } else if e.genres_busy.get() {
+        "Sorting your likes into genres"
+    } else {
+        "Gets your latest likes, playlists and genres"
+    };
+    rows.push(row("action", if working { "Syncing…" } else { "Resync playlists & genres" }, info, Image::default(), false, !working));
+    actions.push(MenuAction::Resync);
+    let active = e.active_playlist.get();
+    rows.push(row("row", "No playlist", "Your liked songs + similar songs", Image::default(), active.is_none(), true));
+    actions.push(MenuAction::NoPlaylist);
+    let pls = e.playlists.get();
+    if pls.is_empty() {
+        rows.push(row("note", if e.playlists_loading.get() { "Loading your playlists…" } else { "No playlists found" }, "", Image::default(), false, true));
+        actions.push(MenuAction::None);
+    }
+    let groups: [(&str, Vec<Playlist>); 3] = [
+        ("YouTube Music", pls.iter().filter(|p| !p.from_spotify).cloned().collect()),
+        ("Spotify", pls.iter().filter(|p| p.from_spotify).cloned().collect()),
+        ("Genres (auto)", e.genre_playlists.get()),
+    ];
+    let weak = ui.as_weak();
+    for (label, group) in groups {
+        if group.is_empty() {
+            continue;
+        }
+        rows.push(row("header", label, "", Image::default(), false, true));
+        actions.push(MenuAction::None);
+        for pl in group {
+            let w = weak.clone();
+            let art = cover(pl.art.as_deref(), move || {
+                if let Some(ui) = w.upgrade() {
+                    if ui.get_menu_open() {
+                        build_menu(&ui);
+                    }
+                }
+            });
+            rows.push(row("row", &pl.name, &pl.info, art, active.as_ref().map(|a| a.id == pl.id).unwrap_or(false), true));
+            actions.push(MenuAction::Open(pl));
+        }
+    }
+    MENU.with(|m| *m.borrow_mut() = actions);
+    ui.set_playlist_rows(ModelRc::new(VecModel::from(rows)));
+}
+
+/// Keeps the screen in step with the player and the engine.
+fn watch(ui: &AppWindow) {
+    let weak = ui.as_weak();
+    player().now.watch(move |n| {
+        let (w, n) = (weak.clone(), n.clone());
+        let _ = slint::invoke_from_event_loop(move || show_now(&w, &n));
+    });
+    let weak = ui.as_weak();
+    engine().status.watch(move |s| {
+        let (w, s) = (weak.clone(), s.clone());
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = w.upgrade() {
+                ui.set_status(s.into());
+            }
+        });
+    });
+    let weak = ui.as_weak();
+    engine().liked.on_change(move |_| {
+        let w = weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = w.upgrade() {
+                show_now(&w, &player().now.get());
+                let _ = ui;
+            }
+        });
+    });
+    let weak = ui.as_weak();
+    engine().theme.on_change(move |t| {
+        let (w, t) = (weak.clone(), t.clone());
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = w.upgrade() {
+                look::apply(&ui.global::<Theme>(), &t);
+            }
+        });
+    });
+    // The playlist menu updates while it is open (sync, loading).
+    for prop in [&engine().syncing, &engine().playlists_loading, &engine().genres_busy] {
+        let weak = ui.as_weak();
+        prop.on_change(move |_| refresh_menu(&weak));
+    }
+    let weak = ui.as_weak();
+    engine().playlists.on_change(move |_| refresh_menu(&weak));
+}
+
+fn refresh_menu(weak: &Weak<AppWindow>) {
+    let w = weak.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = w.upgrade() {
+            if ui.get_menu_open() {
+                build_menu(&ui);
+            }
+        }
+    });
+}
+
+thread_local! {
+    static SHOWN_QUEUE: RefCell<(i32, i32, Option<String>)> = const { RefCell::new((-2, -1, None)) };
+}
+
+fn show_now(weak: &Weak<AppWindow>, n: &NowState) {
+    let Some(ui) = weak.upgrade() else { return };
+    let e = engine();
+    match &n.track {
+        Some(t) => {
+            ui.set_song_title(t.title.clone().into());
+            ui.set_song_artist(t.artist.clone().into());
+            let w = weak.clone();
+            ui.set_art(cover(t.art.as_deref(), move || show_now(&w, &player().now.get())));
+            ui.set_liked(e.liked.with(|l| l.contains(&t.id())));
+            ui.set_from_label(from_label(t).into());
+        }
+        None => {
+            ui.set_song_title("Nothing playing".into());
+            ui.set_song_artist("Press play to shuffle your library".into());
+            ui.set_art(Image::default());
+            ui.set_liked(false);
+            ui.set_from_label(SharedString::new());
+        }
+    }
+    ui.set_playing(n.play_when_ready);
+    ui.set_buffering(n.buffering);
+    ui.set_repeat_one(n.repeat_one);
+    ui.set_progress(if n.duration_ms > 0 { n.position_ms as f32 / n.duration_ms as f32 } else { 0.0 });
+    ui.set_pos_text(mmss(n.position_ms).into());
+    ui.set_dur_text(if n.duration_ms > 0 { mmss(n.duration_ms).into() } else { "--:--".into() });
+    // Up next: only rebuilt when the queue moves.
+    let key = (n.index, n.count, n.track.as_ref().map(Track::id));
+    let changed = SHOWN_QUEUE.with(|s| {
+        let mut s = s.borrow_mut();
+        if *s == key {
+            false
+        } else {
+            *s = key;
+            true
+        }
+    });
+    if changed {
+        show_queue(&ui, weak);
+    }
+}
+
+fn show_queue(ui: &AppWindow, weak: &Weak<AppWindow>) {
+    let q = player().queue();
+    let start = player().index().max(0) as usize;
+    let rows: Vec<SongRow> = q
+        .iter()
+        .enumerate()
+        .skip(start)
+        .take(60)
+        .map(|(i, t)| {
+            let w = weak.clone();
+            SongRow {
+                title: t.title.clone().into(),
+                artist: t.artist.clone().into(),
+                art: cover(t.art.as_deref(), move || {
+                    if let Some(ui) = w.upgrade() {
+                        show_queue(&ui, &w);
+                    }
+                }),
+                current: i == start && player().now.get().track.is_some(),
+            }
+        })
+        .collect();
+    let model = ui.get_up_next();
+    if model.row_count() == rows.len() {
+        if let Some(vm) = model.as_any().downcast_ref::<VecModel<SongRow>>() {
+            vm.set_vec(rows);
+            return;
+        }
+    }
+    ui.set_up_next(ModelRc::new(VecModel::from(rows)));
+}
+
+fn from_label(t: &Track) -> String {
+    let e = engine();
+    match (t.source, e.active_playlist.get()) {
+        (Source::Similar, _) => "Similar song".into(),
+        (Source::Search, _) => "From search".into(),
+        (_, Some(p)) => format!("From “{}”", p.name),
+        (Source::Spotify, None) => "Liked on Spotify".into(),
+        _ => "Liked on YouTube Music".into(),
+    }
+}

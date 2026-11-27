@@ -2,11 +2,22 @@
 
 mod audio;
 mod core;
+mod ui;
 
 slint::include_modules!();
 
 fn main() -> Result<(), slint::PlatformError> {
+    // The GPU renderer draws a white window on this PC; the software one works everywhere.
+    if std::env::var_os("SLINT_BACKEND").is_none() {
+        std::env::set_var("SLINT_BACKEND", "winit-software");
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--resolvetest") {
+        let e = core::engine::engine();
+        e.load_playlists(true);
+        for t in e.library.get().iter().take(3) { println!("{} -> {}", t.title, e.resolve(&t.id()).is_some()); }
+        return Ok(());
+    }
     if args.first().map(String::as_str) == Some("--playtest") {
         play_test();
         return Ok(());
@@ -15,9 +26,8 @@ fn main() -> Result<(), slint::PlatformError> {
         self_test();
         return Ok(());
     }
-    let ui = AppWindow::new()?;
-    ui.set_status("Nightstand Player (Rust)".into());
-    ui.run()
+    audio::smtc::start();
+    ui::run()
 }
 
 /// Checks that the saved settings and library can be read (prints counts only, never secrets).

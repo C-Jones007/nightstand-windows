@@ -179,7 +179,9 @@ impl YtMusic {
                 Some(v)
             }
             Ok(r) => {
-                log::w("YtMusic", format!("{action} HTTP {}", r.status().as_u16()));
+                let code = r.status().as_u16();
+                let text: String = r.text().unwrap_or_default().chars().take(300).collect();
+                log::w("YtMusic", format!("{action} ({}) HTTP {code}: {}", c.name, text.replace('\n', " ")));
                 None
             }
             Err(e) => {

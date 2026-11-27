@@ -1,0 +1,149 @@
+// Colours of the chosen theme (set from Rust) and small building blocks used everywhere.
+
+export global Theme {
+    in-out property <color> bg: #111214;
+    in-out property <color> rail: #1A1B1F;
+    in-out property <color> surface: #22242A;
+    in-out property <color> text: #F3F1EC;
+    in-out property <color> muted: #A9A6A0;
+    in-out property <color> accent: #F28C38;
+    in-out property <color> on-accent: #111214;
+    in-out property <bool> dark: true;
+}
+
+// Segoe Fluent Icons code points (same as the C# app).
+export global Icons {
+    out property <string> play: "\u{E768}";
+    out property <string> pause: "\u{E769}";
+    out property <string> next: "\u{E893}";
+    out property <string> prev: "\u{E892}";
+    out property <string> heart: "\u{EB51}";
+    out property <string> heart-fill: "\u{EB52}";
+    out property <string> repeat-one: "\u{E8ED}";
+    out property <string> search: "\u{E721}";
+    out property <string> settings: "\u{E713}";
+    out property <string> full-screen: "\u{E740}";
+    out property <string> list: "\u{E8FD}";
+    out property <string> volume: "\u{E767}";
+    out property <string> mute: "\u{E74F}";
+    out property <string> shuffle: "\u{E8B1}";
+    out property <string> back: "\u{E72B}";
+    out property <string> close: "\u{E711}";
+    out property <string> music: "\u{E8D6}";
+    out property <string> clock: "\u{E917}";
+    out property <string> sync: "\u{E895}";
+    out property <string> moon: "\u{E708}";
+    out property <string> alarm: "\u{E916}";
+    out property <string> bug: "\u{EBE8}";
+    out property <string> gift: "\u{E88C}";
+    out property <string> palette: "\u{E790}";
+}
+
+export component Icon inherits Text {
+    font-family: "Segoe Fluent Icons";
+    horizontal-alignment: center;
+    vertical-alignment: center;
+}
+
+// A round icon button (hover lightens it).
+export component RoundButton inherits Rectangle {
+    in property <string> icon;
+    in property <length> size: 36px;
+    in property <bool> filled: false;
+    in property <color> fg: Theme.text;
+    in property <string> tip;
+    callback clicked();
+    width: size;
+    height: size;
+    border-radius: size / 2;
+    background: filled ? (ta.has-hover ? Theme.accent.brighter(10%) : Theme.accent) : (ta.has-hover ? Theme.surface : transparent);
+    Icon {
+        text: icon;
+        font-size: size * 0.42;
+        color: filled ? Theme.on-accent : fg;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A flat rounded text button.
+export component FlatButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> accent: false;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 34px;
+    min-width: label.preferred-width + 28px;
+    border-radius: 10px;
+    opacity: enabled ? 1 : 0.5;
+    background: accent ? (ta.has-hover ? Theme.accent.brighter(10%) : Theme.accent) : (ta.has-hover ? Theme.surface.mix(Theme.text, 88%) : Theme.surface);
+    label := Text {
+        text: root.text;
+        color: accent ? Theme.on-accent : Theme.text;
+        font-size: 13.5px;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A thin slider in the theme's colours. value is 0..1.
+export component Bar inherits Rectangle {
+    in-out property <float> value;
+    in property <float> shown: value;
+    callback moved(float);
+    callback released(float);
+    height: 18px;
+    property <bool> dragging: false;
+    Rectangle {
+        y: (parent.height - 4px) / 2;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.muted.with-alpha(0.3);
+        Rectangle {
+            x: 0;
+            width: parent.width * max(0, min(1, dragging ? value : shown));
+            border-radius: 2px;
+            background: Theme.accent;
+        }
+    }
+    Rectangle {
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        x: parent.width * max(0, min(1, dragging ? value : shown)) - 6px;
+        y: (parent.height - 12px) / 2;
+        background: Theme.text;
+        visible: ta.has-hover || dragging;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                dragging = true;
+                value = max(0, min(1, self.mouse-x / root.width));
+                moved(value);
+            } else if (e.kind == PointerEventKind.up && dragging) {
+                dragging = false;
+                released(value);
+            }
+        }
+        moved => {
+            if (dragging) {
+                value = max(0, min(1, self.mouse-x / root.width));
+                root.moved(value);
+            }
+        }
+        scroll-event(e) => {
+            value = max(0, min(1, value + (e.delta-y > 0 ? 0.05 : -0.05)));
+            root.released(value);
+            accept
+        }
+    }
+}

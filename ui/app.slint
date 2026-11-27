@@ -1,8 +1,558 @@
+// The main window: navigation on the left, the page in the middle, the player bar at the bottom
+// (the Windows layout from the C# app).
+
+import { Theme, Icons, Icon, RoundButton, FlatButton, Bar } from "theme.slint";
+export { Theme }
+
+export struct SongRow {
+    title: string,
+    artist: string,
+    art: image,
+    current: bool,
+}
+
+export struct ListRow {
+    // "header", "note", "row", "action"
+    kind: string,
+    title: string,
+    info: string,
+    art: image,
+    selected: bool,
+    enabled: bool,
+}
+
+component NavItem inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> on;
+    callback clicked();
+    height: 58px;
+    width: 72px;
+    border-radius: 8px;
+    background: ta.has-hover ? Theme.surface : transparent;
+    Rectangle {
+        x: 2px;
+        width: 3px;
+        height: 18px;
+        border-radius: 2px;
+        background: Theme.accent;
+        visible: on;
+    }
+    VerticalLayout {
+        alignment: center;
+        spacing: 3px;
+        Icon {
+            text: icon;
+            font-size: 19px;
+            color: on ? Theme.accent : Theme.text;
+        }
+        Text {
+            text: label;
+            font-size: 10.5px;
+            color: on ? Theme.text : Theme.muted;
+            horizontal-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Cover inherits Rectangle {
+    in property <image> art;
+    in property <length> size;
+    width: size;
+    height: size;
+    border-radius: size / 10;
+    clip: true;
+    background: Theme.surface;
+    Icon {
+        text: Icons.music;
+        font-size: size * 0.35;
+        color: Theme.muted;
+        visible: art.width == 0;
+    }
+    Image {
+        source: art;
+        width: parent.width;
+        height: parent.height;
+        image-fit: cover;
+    }
+}
+
+// The list of playlists that opens next to its button.
+component PlaylistMenu inherits Rectangle {
+    in property <[ListRow]> rows;
+    callback picked(int);
+    callback close();
+    width: 340px;
+    background: Theme.surface.mix(Theme.bg, 100%);
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: Theme.muted.with-alpha(0.2);
+    drop-shadow-blur: 18px;
+    drop-shadow-color: #00000080;
+    Flickable {
+        content-height: col.preferred-height;
+        col := VerticalLayout {
+            padding: 8px;
+            spacing: 2px;
+            for r[i] in rows: Rectangle {
+                height: r.kind == "header" ? 30px : r.kind == "note" ? 30px : 50px;
+                border-radius: 8px;
+                background: r.selected ? Theme.accent.with-alpha(0.18) : (ta.has-hover && r.kind != "header" && r.kind != "note" ? Theme.surface : transparent);
+                opacity: r.enabled ? 1 : 0.6;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 10px;
+                    if r.kind == "row" || r.kind == "action": Rectangle {
+                        width: 36px;
+                        height: 36px;
+                        y: 7px;
+                        border-radius: 6px;
+                        clip: true;
+                        background: Theme.bg;
+                        Icon {
+                            text: r.kind == "action" ? Icons.sync : Icons.list;
+                            color: Theme.muted;
+                            font-size: 15px;
+                            visible: r.art.width == 0;
+                        }
+                        Image {
+                            source: r.art;
+                            width: parent.width;
+                            height: parent.height;
+                            image-fit: cover;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Text {
+                            text: r.title;
+                            color: r.kind == "header" ? Theme.muted : Theme.text;
+                            font-size: r.kind == "header" ? 11.5px : 13.5px;
+                            font-weight: r.kind == "header" ? 700 : 400;
+                            overflow: elide;
+                        }
+                        if r.info != "": Text {
+                            text: r.info;
+                            color: Theme.muted;
+                            font-size: 11.5px;
+                            overflow: elide;
+                        }
+                    }
+                }
+                ta := TouchArea {
+                    enabled: r.enabled && (r.kind == "row" || r.kind == "action");
+                    mouse-cursor: pointer;
+                    clicked => { root.picked(i); }
+                }
+            }
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "Nightstand Player";
+    icon: @image-url("../assets/app256.png");
     preferred-width: 1180px;
-    preferred-height: 720px;
-    background: #101014;
-    in-out property <string> status: "Starting";
-    Text { text: root.status; color: white; font-size: 24px; }
+    preferred-height: 680px;
+    min-width: 920px;
+    min-height: 560px;
+    background: Theme.bg;
+    default-font-family: "Segoe UI Variable Text";
+
+    // 0 = Playing, 1 = Search, 2 = Settings, 3 = Clock
+    in-out property <int> page: 0;
+    in property <string> song-title: "Nothing playing";
+    in property <string> song-artist: "Press play to shuffle your library";
+    in property <image> art;
+    in property <string> from-label;
+    in property <bool> playing;
+    in property <bool> buffering;
+    in property <bool> liked;
+    in property <bool> repeat-one;
+    in property <float> progress;
+    in property <string> pos-text: "0:00";
+    in property <string> dur-text: "--:--";
+    in-out property <float> volume: 0.8;
+    in property <bool> muted;
+    in property <[SongRow]> up-next;
+    in property <[ListRow]> playlist-rows;
+    in property <string> status;
+    in-out property <bool> menu-open: false;
+    property <length> menu-y: 0;
+    property <bool> menu-from-bar: false;
+
+    callback play-pause();
+    callback next();
+    callback prev();
+    callback shuffle();
+    callback toggle-repeat();
+    callback toggle-like();
+    callback seek(float);
+    callback set-volume(float);
+    callback toggle-mute();
+    callback jump(int);
+    callback open-menu();
+    callback pick-playlist(int);
+    callback show-page(int);
+    callback big-clock(bool);
+
+    VerticalLayout {
+        HorizontalLayout {
+            vertical-stretch: 1;
+            // ---- Navigation rail ----
+            Rectangle {
+                width: 84px;
+                background: Theme.rail;
+                Rectangle {
+                    x: parent.width - 1px;
+                    width: 1px;
+                    background: Theme.muted.with-alpha(0.15);
+                }
+                VerticalLayout {
+                    padding: 6px;
+                    spacing: 4px;
+                    alignment: start;
+                    NavItem {
+                        icon: Icons.music;
+                        label: "Playing";
+                        on: page == 0;
+                        clicked => { show-page(0); }
+                    }
+                    NavItem {
+                        icon: Icons.search;
+                        label: "Search";
+                        on: page == 1;
+                        clicked => { show-page(1); }
+                    }
+                    lists := NavItem {
+                        icon: Icons.list;
+                        label: "Playlists";
+                        on: menu-open && !menu-from-bar;
+                        clicked => {
+                            menu-from-bar = false;
+                            menu-y = self.y;
+                            open-menu();
+                        }
+                    }
+                    NavItem {
+                        icon: Icons.clock;
+                        label: "Clock";
+                        on: page == 3;
+                        clicked => { big-clock(false); }
+                    }
+                }
+                VerticalLayout {
+                    padding: 6px;
+                    alignment: end;
+                    NavItem {
+                        icon: Icons.settings;
+                        label: "Settings";
+                        on: page == 2;
+                        clicked => { show-page(2); }
+                    }
+                }
+            }
+            // ---- Page ----
+            Rectangle {
+                horizontal-stretch: 1;
+                if page == 0: HorizontalLayout {
+                    padding: 28px;
+                    spacing: 28px;
+                    // The song
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 14px;
+                        HorizontalLayout {
+                            alignment: center;
+                            Cover {
+                                art: root.art;
+                                size: max(90px, min(300px, min((root.width - 84px) * 0.5 - 60px, root.height - 330px)));
+                            }
+                        }
+                        if from-label != "": HorizontalLayout {
+                            alignment: center;
+                            Rectangle {
+                                height: 24px;
+                                width: fl.preferred-width + 20px;
+                                border-radius: 12px;
+                                background: Theme.surface;
+                                fl := Text {
+                                    text: from-label;
+                                    color: Theme.muted;
+                                    font-size: 11.5px;
+                                }
+                            }
+                        }
+                        Text {
+                            text: song-title;
+                            color: Theme.text;
+                            font-size: 26px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: song-artist;
+                            color: Theme.muted;
+                            font-size: 16px;
+                            horizontal-alignment: center;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: status;
+                            color: Theme.muted;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            visible: status != "";
+                        }
+                    }
+                    // Up next
+                    Rectangle {
+                        width: max(240px, min(380px, parent.width * 0.42));
+                        background: Theme.rail;
+                        border-radius: 12px;
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 6px;
+                            Text {
+                                text: "Up next";
+                                color: Theme.text;
+                                font-size: 15px;
+                                font-weight: 600;
+                            }
+                            if up-next.length == 0: Text {
+                                text: "Nothing queued. Press play to shuffle your library, or pick a playlist.";
+                                color: Theme.muted;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                            }
+                            Flickable {
+                                vertical-stretch: 1;
+                                content-height: rows.preferred-height;
+                                rows := VerticalLayout {
+                                    spacing: 2px;
+                                    for s[i] in up-next: Rectangle {
+                                        height: 52px;
+                                        border-radius: 8px;
+                                        background: s.current ? Theme.accent.with-alpha(0.15) : (rta.has-hover ? Theme.surface : transparent);
+                                        HorizontalLayout {
+                                            padding: 6px;
+                                            spacing: 10px;
+                                            Rectangle {
+                                                width: 40px;
+                                                height: 40px;
+                                                border-radius: 6px;
+                                                clip: true;
+                                                background: Theme.surface;
+                                                Image {
+                                                    source: s.art;
+                                                    width: parent.width;
+                                                    height: parent.height;
+                                                    image-fit: cover;
+                                                }
+                                            }
+                                            VerticalLayout {
+                                                alignment: center;
+                                                Text {
+                                                    text: s.title;
+                                                    color: s.current ? Theme.accent : Theme.text;
+                                                    font-size: 13.5px;
+                                                    overflow: elide;
+                                                }
+                                                Text {
+                                                    text: s.artist;
+                                                    color: Theme.muted;
+                                                    font-size: 12px;
+                                                    overflow: elide;
+                                                }
+                                            }
+                                        }
+                                        rta := TouchArea {
+                                            double-clicked => { jump(i); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if page != 0: Text {
+                    text: page == 1 ? "Search (coming next)" : page == 2 ? "Settings (coming next)" : "Clock (coming next)";
+                    color: Theme.muted;
+                    font-size: 18px;
+                }
+            }
+        }
+        // ---- Now playing bar ----
+        Rectangle {
+            height: 84px;
+            background: Theme.rail;
+            Rectangle {
+                y: 0;
+                height: 1px;
+                background: Theme.muted.with-alpha(0.15);
+            }
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                spacing: 12px;
+                // Left: song
+                HorizontalLayout {
+                    width: 300px;
+                    spacing: 12px;
+                    alignment: start;
+                    VerticalLayout {
+                        alignment: center;
+                        Cover {
+                            art: root.art;
+                            size: 56px;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        max-width: 190px;
+                        Text {
+                            text: song-title;
+                            color: Theme.text;
+                            font-size: 14px;
+                            font-weight: 600;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: song-artist;
+                            color: Theme.muted;
+                            font-size: 12.5px;
+                            overflow: elide;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        RoundButton {
+                            icon: liked ? Icons.heart-fill : Icons.heart;
+                            fg: liked ? Theme.accent : Theme.muted;
+                            clicked => { toggle-like(); }
+                        }
+                    }
+                }
+                // Middle: controls and seek
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 8px;
+                        RoundButton {
+                            icon: Icons.shuffle;
+                            fg: Theme.muted;
+                            clicked => { shuffle(); }
+                        }
+                        RoundButton {
+                            icon: Icons.prev;
+                            clicked => { prev(); }
+                        }
+                        RoundButton {
+                            icon: playing ? Icons.pause : Icons.play;
+                            size: 44px;
+                            filled: true;
+                            clicked => { play-pause(); }
+                        }
+                        RoundButton {
+                            icon: Icons.next;
+                            clicked => { next(); }
+                        }
+                        RoundButton {
+                            icon: Icons.repeat-one;
+                            fg: repeat-one ? Theme.accent : Theme.muted;
+                            clicked => { toggle-repeat(); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        max-width: 640px;
+                        alignment: stretch;
+                        Text {
+                            text: pos-text;
+                            color: Theme.muted;
+                            font-size: 11.5px;
+                            width: 40px;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                        Bar {
+                            horizontal-stretch: 1;
+                            shown: progress;
+                            released(v) => { seek(v); }
+                        }
+                        Text {
+                            text: dur-text;
+                            color: Theme.muted;
+                            font-size: 11.5px;
+                            width: 40px;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                // Right: playlists, volume, full screen
+                HorizontalLayout {
+                    width: 300px;
+                    alignment: end;
+                    spacing: 6px;
+                    VerticalLayout {
+                        alignment: center;
+                        RoundButton {
+                            icon: Icons.list;
+                            clicked => {
+                                menu-from-bar = true;
+                                open-menu();
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        RoundButton {
+                            icon: muted ? Icons.mute : Icons.volume;
+                            fg: Theme.muted;
+                            clicked => { toggle-mute(); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Bar {
+                            width: 110px;
+                            value <=> volume;
+                            moved(v) => { set-volume(v); }
+                            released(v) => { set-volume(v); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        RoundButton {
+                            icon: Icons.full-screen;
+                            clicked => { big-clock(true); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Click outside closes the playlist menu.
+    if menu-open: TouchArea {
+        clicked => { menu-open = false; }
+    }
+    if menu-open: PlaylistMenu {
+        x: menu-from-bar ? root.width - self.width - 20px : 90px;
+        y: menu-from-bar ? root.height - 84px - self.height - 6px : 10px;
+        height: min(540px, root.height - 120px);
+        rows: playlist-rows;
+        picked(i) => { pick-playlist(i); }
+        close => { menu-open = false; }
+    }
 }
