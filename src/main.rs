@@ -31,13 +31,18 @@ fn main() -> Result<(), slint::PlatformError> {
         return Ok(());
     }
     // Only one Nightstand Player: a second start hands its command to the first, then quits.
-    let cmd = args.first().cloned().unwrap_or_else(|| "--show".into());
+    let mut cmd = args.first().cloned().unwrap_or_else(|| "--show".into());
+    // Windows starts us like this when the widget board needs the widget: start quietly.
+    if cmd.eq_ignore_ascii_case("-RegisterProcessAsComServer") {
+        cmd = "--tray".into();
+    }
     if !core::commands::first_instance() {
         core::commands::send_to_running(&cmd);
         return Ok(());
     }
     audio::smtc::start();
     core::offline::start();
+    core::widget::start();
     std::thread::spawn(|| {
         let e = core::engine::engine();
         core::extras::extras().refresh_all(&e.http);

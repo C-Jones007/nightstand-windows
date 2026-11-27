@@ -28,6 +28,8 @@ export component SearchPage inherits Rectangle {
     callback open(int);
     callback back();
     callback play-page();
+    // Opening the page puts the cursor in the search box (Ctrl+F, the search button).
+    init => { input.focus(); }
 
     VerticalLayout {
         padding: 24px;

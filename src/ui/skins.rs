@@ -445,7 +445,6 @@ fn tick(weak: &Weak<AppWindow>) {
             s.base = None;
             pix
         };
-        drop(draw);
         s.fonts = Some(fonts);
         let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(pix.data(), pw, ph);
         ui.global::<SkinState>().set_picture(Image::from_rgba8_premultiplied(buf));
@@ -453,8 +452,9 @@ fn tick(weak: &Weak<AppWindow>) {
             let mut p = p.borrow_mut();
             p.0 += 1;
             p.1 += t0.elapsed().as_secs_f64();
-            if p.0 == 90 {
-                crate::core::log::i("Skin", format!("{k} {pw}x{ph}: {:.1} ms a frame", p.1 / 90.0 * 1000.0));
+            if p.0 == 900 {
+                #[cfg(debug_assertions)]
+                crate::core::log::i("Skin", format!("{k} {pw}x{ph}: {:.1} ms a frame", p.1 / 900.0 * 1000.0));
                 *p = (0, 0.0);
             }
         });

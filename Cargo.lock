@@ -3545,6 +3545,8 @@ dependencies = [
  "tray-icon",
  "webview2-com",
  "windows 0.61.3",
+ "windows-collections 0.2.0",
+ "windows-core 0.61.2",
 ]
 
 [[package]]

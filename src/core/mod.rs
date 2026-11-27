@@ -14,3 +14,4 @@ pub mod offline;
 pub mod extras;
 pub mod bugreports;
 pub mod commands;
+pub mod widget;
