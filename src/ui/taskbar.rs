@@ -20,6 +20,7 @@ use tiny_skia::{Pixmap, Transform};
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -107,14 +108,47 @@ struct St {
     hidden: bool,
     /// The strip's place on screen (physical pixels): left, top.
     at: (i32, i32),
-    last_key: String,
+    /// Last frame shown: (strip key, card key, card height in pixels, place).
+    last_frame: (u64, u64, i32, (i32, i32)),
+    /// The strip and the card, drawn once and kept until what they show changes.
+    strip: Option<(u64, Pixmap)>,
+    card: Option<(u64, Pixmap)>,
+    /// The bitmap handed to Windows (kept, so nothing is made per frame).
+    surface: Option<Surface>,
+    /// Taskbar icons centred? (read from the registry every few seconds, not every tick)
+    centred: (bool, Option<Instant>),
+    animating: bool,
+    /// Frames drawn in the current animation (test builds log it).
+    frames: u32,
+}
+
+/// A memory bitmap Windows can show directly (BGRA, premultiplied).
+struct Surface {
+    dc: HDC,
+    bmp: HBITMAP,
+    old: HGDIOBJ,
+    bits: *mut u8,
+    w: i32,
+    h: i32,
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.old);
+            let _ = DeleteObject(self.bmp.into());
+            let _ = DeleteDC(self.dc);
+        }
+    }
 }
 
 thread_local! {
-    static ST: RefCell<St> = RefCell::new(St { fonts: None, k: 1.0, hover: false, grow: 0.0, grow_from: (0.0, Instant::now()), drag: None, cover_url: None, cover: None, cover_tries: 0, hidden: false, at: (0, 0), last_key: String::new() });
+    static ST: RefCell<St> = RefCell::new(St { fonts: None, k: 1.0, hover: false, grow: 0.0, grow_from: (0.0, Instant::now()), drag: None, cover_url: None, cover: None, cover_tries: 0, hidden: false, at: (0, 0), last_frame: (0, 0, -1, (0, 0)), strip: None, card: None, surface: None, centred: (true, None), animating: false, frames: 0 });
 }
 
 const TIMER: usize = 1;
+/// Posted to itself while the card grows or shrinks: one frame per screen refresh.
+const WM_ANIM: u32 = WM_APP + 1;
 
 unsafe fn run_window() -> windows::core::Result<()> {
     let tray = unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }?;
@@ -129,7 +163,9 @@ unsafe fn run_window() -> windows::core::Result<()> {
         }
         s.grow = 0.0;
         s.hover = false;
-        s.last_key.clear();
+        s.animating = false;
+        s.last_frame = (0, 0, -1, (0, 0));
+        s.surface = None;
     });
     // Owned by the taskbar (stays above it), top-most, never takes the keyboard, no taskbar button.
     let hwnd = unsafe {
@@ -159,6 +195,12 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     };
     match msg {
         WM_TIMER => {
+            if !ST.with(|s| s.borrow().animating) {
+                tick(h);
+            }
+            LRESULT(0)
+        }
+        WM_ANIM => {
             tick(h);
             LRESULT(0)
         }
@@ -170,11 +212,14 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_MOUSEMOVE => {
             let (x, y) = pt();
-            let dragging = ST.with(|s| s.borrow().drag.is_some());
+            let (dragging, hover) = ST.with(|s| (s.borrow().drag.is_some(), s.borrow().hover));
             if dragging {
                 let f = slider_frac(x, y);
                 ST.with(|s| s.borrow_mut().drag = Some(f));
-                paint(h, true);
+                paint(h);
+            } else if !hover {
+                // The mouse just came onto the strip: start growing now, not at the next tick.
+                tick(h);
             }
             LRESULT(0)
         }
@@ -224,7 +269,14 @@ fn tick(h: HWND) {
     let (sw, sh) = ((STRIP_W * k) as i32, (STRIP_H * k) as i32);
     // Where the Widgets button sits: far left when the icons are centred; else left of the
     // clock and tray icons.
-    let x = if centred() {
+    let centred_now = ST.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.centred.1.is_none_or(|t| t.elapsed().as_secs() >= 3) {
+            s.centred = (centred(), Some(Instant::now()));
+        }
+        s.centred.0
+    });
+    let x = if centred_now {
         tr.left + (8.0 * k) as i32
     } else {
         let mut nr = RECT { left: tr.right - (300.0 * k) as i32, ..Default::default() };
@@ -243,7 +295,7 @@ fn tick(h: HWND) {
     unsafe {
         let _ = GetCursorPos(&mut cur);
     }
-    let (now, need_paint) = ST.with(|s| {
+    let moving = ST.with(|s| {
         let mut s = s.borrow_mut();
         s.k = k;
         s.at = (x, y);
@@ -262,18 +314,40 @@ fn tick(h: HWND) {
             let t = (s.grow_from.1.elapsed().as_secs_f32() * 1000.0 / GROW_MS).min(1.0);
             s.grow = s.grow_from.0 + (target - s.grow_from.0) * t;
         }
-        let changed_hidden = s.hidden != full;
+        if s.hidden != full {
+            s.last_frame.2 = -1; // show it again when the full-screen app goes
+        }
         s.hidden = full;
-        (Instant::now(), moving || changed_hidden)
+        if moving {
+            s.frames += 1;
+        } else if s.frames > 0 {
+            #[cfg(debug_assertions)]
+            log::i("Taskbar", format!("animation: {} frames in {} ms", s.frames, s.grow_from.1.elapsed().as_millis()));
+            s.frames = 0;
+        }
+        s.animating = moving && !full;
+        s.animating
     });
-    let _ = now;
     if full {
         unsafe {
             let _ = ShowWindow(h, SW_HIDE);
         }
         return;
     }
-    paint(h, need_paint);
+    paint(h);
+    if !moving {
+        // Stay above the taskbar (not needed on every animation frame).
+        unsafe {
+            let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    }
+    if moving {
+        // Next frame right after the screen's next refresh (smooth, no faster than the screen).
+        unsafe {
+            let _ = DwmFlush();
+            let _ = PostMessageW(Some(h), WM_ANIM, WPARAM(0), LPARAM(0));
+        }
+    }
 }
 
 /// True when the window in front covers its whole screen (and is not the desktop or taskbar).
@@ -302,15 +376,26 @@ fn fullscreen_in_front(tray: HWND) -> bool {
 
 // ---- Drawing -----------------------------------------------------------------------------------
 
-/// What the card shows now; drawn again only when this changes (or force).
-fn key_now(grow: f32, drag: Option<f32>) -> String {
-    let n = player().now.get();
-    let liked = n.track.as_ref().is_some_and(|t| engine().liked.with(|l| l.contains(&t.id())));
-    let pos = if grow > 0.0 { n.position_ms / 500 } else { 0 };
-    format!("{:?}|{}|{}|{}|{}|{}|{:.3}|{:?}|{}", n.track.as_ref().map(|t| t.id()), n.play_when_ready, liked, n.repeat_one, pos, n.duration_ms, grow, drag, engine().theme.get())
+fn hash_of(v: impl std::hash::Hash) -> u64 {
+    use std::hash::Hasher;
+    let mut hs = std::collections::hash_map::DefaultHasher::new();
+    v.hash(&mut hs);
+    hs.finish()
 }
 
-fn paint(h: HWND, force: bool) {
+/// Keys for what the strip and the card show; each is drawn again only when its key changes.
+fn keys(k: f32, hover: bool, drag: Option<f32>, has_cover: bool) -> (u64, u64) {
+    let n = player().now.get();
+    let id = n.track.as_ref().map(|t| t.id());
+    let liked = n.track.as_ref().is_some_and(|t| engine().liked.with(|l| l.contains(&t.id())));
+    let theme = engine().theme.get();
+    let kb = k.to_bits();
+    let strip = hash_of((&id, n.play_when_ready, liked, hover, &theme, kb, has_cover));
+    let card = hash_of((&id, n.play_when_ready, liked, n.repeat_one, n.position_ms / 500, n.duration_ms, drag.map(f32::to_bits), &theme, kb, has_cover));
+    (strip, card)
+}
+
+fn paint(h: HWND) {
     // The cover: load it (download if needed) when the song changes.
     let art = player().now.with(|n| n.track.as_ref().and_then(|t| t.art.clone()));
     let need_cover = ST.with(|s| {
@@ -335,33 +420,101 @@ fn paint(h: HWND, force: bool) {
     }
 
     ST.with(|s| {
-        let mut s = s.borrow_mut();
-        let key = key_now(s.grow, s.drag);
-        if !force && key == s.last_key {
-            return;
-        }
-        s.last_key = key;
+        let s = &mut *s.borrow_mut();
         let k = s.k;
         let g = ease(s.grow);
-        // The window: the strip at the bottom, the card above it while open.
-        let (ww, wh) = if s.grow > 0.0 { (CARD_W, CARD_H * g + GAP * g + STRIP_H) } else { (STRIP_W, STRIP_H) };
-        let (pw, ph) = ((ww * k).ceil() as u32, (wh * k).ceil() as u32);
-        let Some(mut pix) = Pixmap::new(pw.max(1), ph.max(1)) else { return };
+        let (sk, ck) = keys(k, s.hover, s.drag, s.cover.is_some());
+        // Card height on screen now (pixels); 0 when closed.
+        let card_px = if s.grow > 0.0 { (CARD_H * g * k).round() as i32 } else { 0 };
+        let open = s.grow > 0.0;
+        if (sk, if open { ck } else { 0 }, card_px, s.at) == s.last_frame {
+            return; // nothing changed
+        }
         let Some(fonts) = s.fonts.as_ref() else { return };
         let pal = look::named(&engine().theme.get());
-        {
-            let mut cx = Ctx { pix: &mut pix, t: Transform::from_scale(k, k), k, fonts, cover: s.cover.as_ref(), pal, layer: sd::ALL };
-            let strip_y = wh - STRIP_H;
-            draw_strip(&mut cx, strip_y, s.hover);
-            if g > 0.01 {
-                let ch = CARD_H * g;
-                sd::clipped(&mut cx, 0.0, 0.0, CARD_W, ch, |cx| draw_card(cx, ch - CARD_H, s.drag));
+        // Draw the strip / card only when what they show changed.
+        if s.strip.as_ref().is_none_or(|(key, _)| *key != sk) {
+            if let Some(mut pix) = Pixmap::new((STRIP_W * k).ceil() as u32, (STRIP_H * k).ceil() as u32) {
+                let mut cx = Ctx { pix: &mut pix, t: Transform::from_scale(k, k), k, fonts, cover: s.cover.as_ref(), pal, layer: sd::ALL };
+                draw_strip(&mut cx, 0.0, s.hover);
+                s.strip = Some((sk, pix));
             }
         }
-        let (x, y) = (s.at.0, s.at.1 + (STRIP_H * k) as i32 - ph as i32);
-        drop(s);
-        present(h, &pix, x, y);
+        if open && s.card.as_ref().is_none_or(|(key, _)| *key != ck) {
+            if let Some(mut pix) = Pixmap::new((CARD_W * k).ceil() as u32, (CARD_H * k).ceil() as u32) {
+                let mut cx = Ctx { pix: &mut pix, t: Transform::from_scale(k, k), k, fonts, cover: s.cover.as_ref(), pal, layer: sd::ALL };
+                draw_card(&mut cx, 0.0, s.drag);
+                s.card = Some((ck, pix));
+            }
+        }
+        let Some((_, strip)) = s.strip.as_ref() else { return };
+        // The window: the card (sliding up out of the gap) above the strip.
+        let gap_px = if open { (GAP * g * k).round() as i32 } else { 0 };
+        let (ww, wh) = if open { ((CARD_W * k).ceil() as i32, card_px + gap_px + strip.height() as i32) } else { (strip.width() as i32, strip.height() as i32) };
+        if s.surface.as_ref().is_none_or(|sf| sf.w < ww || sf.h < wh) {
+            s.surface = Surface::new((CARD_W * k).ceil() as i32 + 2, ((CARD_H + GAP + STRIP_H) * k).ceil() as i32 + 2);
+        }
+        let Some(sf) = s.surface.as_ref() else { return };
+        sf.clear(ww, wh);
+        if open && card_px > 0 {
+            if let Some((_, card)) = s.card.as_ref() {
+                // Only the card's lower card_px rows show (it rises from behind the strip).
+                let skip = card.height() as i32 - card_px;
+                sf.copy(card, skip.max(0), 0, card_px);
+            }
+        }
+        sf.copy(strip, 0, wh - strip.height() as i32, strip.height() as i32);
+        let (x, y) = (s.at.0, s.at.1 + strip.height() as i32 - wh);
+        present(h, sf, ww, wh, x, y);
+        s.last_frame = (sk, if open { ck } else { 0 }, card_px, s.at);
     });
+}
+
+impl Surface {
+    fn new(w: i32, h: i32) -> Option<Surface> {
+        unsafe {
+            let screen = GetDC(None);
+            let dc = CreateCompatibleDC(Some(screen));
+            ReleaseDC(None, screen);
+            let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
+            let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+            let Ok(bmp) = CreateDIBSection(Some(dc), &bi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+                let _ = DeleteDC(dc);
+                return None;
+            };
+            let old = SelectObject(dc, bmp.into());
+            Some(Surface { dc, bmp, old, bits: bits as *mut u8, w, h })
+        }
+    }
+
+    /// Makes the top-left w × h see-through.
+    fn clear(&self, w: i32, h: i32) {
+        for y in 0..h.min(self.h) {
+            let row = unsafe { std::slice::from_raw_parts_mut(self.bits.add((y * self.w * 4) as usize), (w.min(self.w) * 4) as usize) };
+            row.fill(0);
+        }
+    }
+
+    /// Copies rows [from, from + rows) of pix to row `to` (left edge), RGBA → BGRA.
+    fn copy(&self, pix: &Pixmap, from: i32, to: i32, rows: i32) {
+        let pw = pix.width() as i32;
+        let w = pw.min(self.w) as usize;
+        let data = pix.data();
+        for r in 0..rows {
+            let (sy, dy) = (from + r, to + r);
+            if sy < 0 || sy >= pix.height() as i32 || dy < 0 || dy >= self.h {
+                continue;
+            }
+            let src = &data[(sy * pw * 4) as usize..][..w * 4];
+            let dst = unsafe { std::slice::from_raw_parts_mut(self.bits.add((dy * self.w * 4) as usize), w * 4) };
+            for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+                d[0] = s[2];
+                d[1] = s[1];
+                d[2] = s[0];
+                d[3] = s[3];
+            }
+        }
+    }
 }
 
 fn ease(t: f32) -> f32 {
@@ -416,7 +569,7 @@ const BTN_X: [f32; 5] = [44.0, 97.0, 150.0, 203.0, 256.0]; // repeat, previous, 
 fn draw_card(cx: &mut Ctx, top: f32, drag: Option<f32>) {
     let pal = cx.pal;
     let n = player().now.get();
-    sd::fill_round(cx, 0.0, top, CARD_W, CARD_H, 12.0, &super::clockdraw::solid(col(pal.surface, 0xFA)));
+    sd::fill_round(cx, 0.0, top, CARD_W, CARD_H, 12.0, &super::clockdraw::solid(col(pal.surface, 0xFF)));
     sd::stroke_round(cx, 0.5, top + 0.5, CARD_W - 1.0, CARD_H - 1.0, 12.0, col(pal.text, 0x22), 1.0);
     let (cx0, cy0, cs) = COVER;
     sd::draw_cover(cx, cx0, top + cy0, cs, cs, 8.0);
@@ -473,40 +626,15 @@ fn repeat_glyph(cx: &mut Ctx, x: f32, y: f32, color: tiny_skia::Color, one: bool
     }
 }
 
-/// Copies the picture to the window (with its see-through parts) at x, y.
-fn present(h: HWND, pix: &Pixmap, x: i32, y: i32) {
-    let (w, hh) = (pix.width() as i32, pix.height() as i32);
+/// Shows the top-left w × h of the surface (with its see-through parts) at x, y on screen.
+fn present(h: HWND, sf: &Surface, w: i32, hh: i32, x: i32, y: i32) {
     unsafe {
-        let screen = GetDC(None);
-        let mem = CreateCompatibleDC(Some(screen));
-        let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -hh, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
-        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-        let Ok(bmp) = CreateDIBSection(Some(mem), &bi, DIB_RGB_COLORS, &mut bits, None, 0) else {
-            let _ = DeleteDC(mem);
-            ReleaseDC(None, screen);
-            return;
-        };
-        // tiny-skia is RGBA (premultiplied); Windows wants BGRA (premultiplied).
-        let dst = std::slice::from_raw_parts_mut(bits as *mut u8, (w * hh * 4) as usize);
-        for (d, s) in dst.chunks_exact_mut(4).zip(pix.data().chunks_exact(4)) {
-            d[0] = s[2];
-            d[1] = s[1];
-            d[2] = s[0];
-            d[3] = s[3];
-        }
-        let old = SelectObject(mem, bmp.into());
         let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
         let (pos, size, src) = (POINT { x, y }, SIZE { cx: w, cy: hh }, POINT::default());
-        let _ = UpdateLayeredWindow(h, Some(screen), Some(&pos), Some(&size), Some(mem), Some(&src), COLORREF(0), Some(&blend), ULW_ALPHA);
-        SelectObject(mem, old);
-        let _ = DeleteObject(bmp.into());
-        let _ = DeleteDC(mem);
-        ReleaseDC(None, screen);
+        let _ = UpdateLayeredWindow(h, None, Some(&pos), Some(&size), Some(sf.dc), Some(&src), COLORREF(0), Some(&blend), ULW_ALPHA);
         if !IsWindowVisible(h).as_bool() {
             let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
         }
-        // Stay above the taskbar.
-        let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 }
 
@@ -536,7 +664,7 @@ fn click(h: HWND, x: f32, y: f32) {
         unsafe {
             SetCapture(h);
         }
-        paint(h, true);
+        paint(h);
         return;
     }
     if (y - ROW_Y).abs() <= 22.0 {

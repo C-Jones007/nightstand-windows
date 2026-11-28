@@ -227,6 +227,25 @@ fn hwnd() -> Option<windows::Win32::Foundation::HWND> {
     (found != 0).then(|| HWND(found as _))
 }
 
+/// True if the main window can be seen (not closed to the tray, not minimised). Drawing that
+/// nobody can see (skins, clock, party) stops while this is false.
+pub fn window_shown() -> bool {
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindow, IsWindowVisible};
+    static CACHE: AtomicIsize = AtomicIsize::new(0);
+    let mut h = windows::Win32::Foundation::HWND(CACHE.load(Ordering::Relaxed) as _);
+    if h.0.is_null() || !unsafe { IsWindow(Some(h)) }.as_bool() {
+        match hwnd() {
+            Some(found) => {
+                CACHE.store(found.0 as isize, Ordering::Relaxed);
+                h = found;
+            }
+            None => return true, // not found: keep drawing, as before
+        }
+    }
+    unsafe { IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() }
+}
+
 pub fn show_window(ui: &AppWindow) {
     let first = !ui.window().is_visible() && !BOUNDS_DONE.with(|b| b.replace(true));
     let _ = ui.show();

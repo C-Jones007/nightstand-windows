@@ -264,7 +264,7 @@ pub(super) fn decode_pixmap(bytes: &[u8], max: u32) -> Option<Pixmap> {
 fn tick(weak: &Weak<AppWindow>) {
     let Some(ui) = weak.upgrade() else { return };
     let k = kind();
-    if k.is_empty() || ui.get_page() != 0 || ui.get_big_on() {
+    if k.is_empty() || ui.get_page() != 0 || ui.get_big_on() || !super::shell::window_shown() {
         ST.with(|s| s.borrow_mut().last = None);
         return;
     }

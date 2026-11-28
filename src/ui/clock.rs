@@ -248,6 +248,10 @@ fn fill_menu(ui: &AppWindow) {
 
 fn tick(weak: &Weak<AppWindow>) {
     let Some(ui) = weak.upgrade() else { return };
+    // Nothing to draw while the window is closed to the tray or minimised.
+    if !super::shell::window_shown() {
+        return;
+    }
     let e = engine();
     let now = Local::now();
     let (scene, pal) = palette();

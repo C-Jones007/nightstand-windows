@@ -202,6 +202,9 @@ fn rgb(c: u32, a: u8) -> Color {
 
 fn frame(weak: &Weak<AppWindow>) {
     let Some(ui) = weak.upgrade() else { return };
+    if !super::shell::window_shown() {
+        return;
+    }
     let ps = ui.global::<PartyState>();
     let mut change_now = false;
     ST.with(|s| {
