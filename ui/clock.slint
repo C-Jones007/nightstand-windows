@@ -52,6 +52,8 @@ export component Canvas inherits Rectangle {
     in property <int> which;
     in property <image> source;
     in property <bool> wheel: false;
+    // The wheel area covers the picture, so clicks on it are passed on here.
+    callback clicked();
     Image {
         source: root.source;
         width: parent.width;
@@ -62,6 +64,7 @@ export component Canvas inherits Rectangle {
     changed width => { ClockState.resized(which, self.width, self.height); }
     changed height => { ClockState.resized(which, self.width, self.height); }
     if wheel: TouchArea {
+        clicked => { root.clicked(); }
         scroll-event(e) => {
             if (e.delta-y != 0) {
                 ClockState.wheel(e.delta-y / 1px);
@@ -175,6 +178,7 @@ export component BigClock inherits Rectangle {
             source: ClockState.big-face;
             wheel: true;
             vertical-stretch: 1;
+            clicked => { leave(); }
         }
         Text {
             text: ClockState.long-date;
