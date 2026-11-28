@@ -412,6 +412,14 @@ pub fn run_command(ui: &AppWindow, cmd: &str) {
             e.set_clock_scene(if &s[8..] == "none" { "" } else { &s[8..] });
             show_window(ui);
         }
+        s if s.starts_with("--clockmotion:") => {
+            ui.global::<crate::SettingsState>().invoke_set_clock_motion(s[14..].parse().unwrap_or(0));
+            show_window(ui);
+        }
+        s if s.starts_with("--page:") => {
+            show_window(ui);
+            ui.set_page(s[7..].parse().unwrap_or(0));
+        }
         "--signin:youtube" | "--signin:spotify" => {
             show_window(ui);
             ui.global::<crate::SettingsState>().invoke_sign_in(cmd.ends_with("spotify"));
