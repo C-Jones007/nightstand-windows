@@ -396,7 +396,9 @@ fn keys(k: f32, hover: bool, drag: Option<f32>, has_cover: bool) -> (u64, u64) {
 }
 
 fn paint(h: HWND) {
-    // The cover: load it (download if needed) when the song changes.
+    // The cover: read from disk when saved; if not, download it on another thread (never here:
+    // a slow download would freeze this window). cover_tries: 0 = not asked, 1 = downloading,
+    // 2 = can't be read (stop trying).
     let art = player().now.with(|n| n.track.as_ref().and_then(|t| t.art.clone()));
     let need_cover = ST.with(|s| {
         let mut s = s.borrow_mut();
@@ -405,17 +407,28 @@ fn paint(h: HWND) {
             s.cover = None;
             s.cover_tries = 0;
         }
-        s.cover.is_none() && s.cover_tries < 3
+        s.cover.is_none() && s.cover_tries < 2
     });
     if need_cover {
         if let Some(u) = &art {
-            let e = engine();
-            let pix = e.store.cover(&e.http, Some(u)).and_then(|p| std::fs::read(p).ok()).and_then(|b| super::skins::decode_pixmap(&b, 300));
-            ST.with(|s| {
-                let mut s = s.borrow_mut();
-                s.cover_tries += 1;
-                s.cover = pix;
-            });
+            let path = engine().store.cover_path(u);
+            if path.exists() {
+                let pix = std::fs::read(&path).ok().and_then(|b| super::skins::decode_pixmap(&b, 300));
+                ST.with(|s| {
+                    let mut s = s.borrow_mut();
+                    if pix.is_none() {
+                        s.cover_tries = 2;
+                    }
+                    s.cover = pix;
+                });
+            } else if ST.with(|s| s.borrow().cover_tries) == 0 {
+                ST.with(|s| s.borrow_mut().cover_tries = 1);
+                let u = u.clone();
+                std::thread::spawn(move || {
+                    let e = engine();
+                    let _ = e.store.cover(&e.http, Some(&u));
+                });
+            }
         }
     }
 

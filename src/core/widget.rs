@@ -14,6 +14,7 @@ use crate::audio::player::player;
 use bindings::*;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use windows::core::{implement, IUnknown, Interface, Ref, BOOL, GUID, HSTRING};
 use windows::Win32::Foundation::{CLASS_E_NOAGGREGATION, E_NOINTERFACE};
@@ -51,15 +52,40 @@ pub fn start() {
                 }
             }
             recover();
-            player().now.on_change(|_| update_all());
-            engine().liked.on_change(|_| update_all());
-            // The large widget shows the time: refresh each minute.
+            // Changes only mark the widgets as out of date; this thread updates them. (Updating
+            // Windows' widget board right inside a change could hold up whatever thread made the
+            // change, even the window, and the song position changes several times a second.)
+            player().now.on_change(|_| DIRTY.store(true, Ordering::Relaxed));
+            engine().liked.on_change(|_| DIRTY.store(true, Ordering::Relaxed));
+            let mut last = (0u64, String::new());
             loop {
-                std::thread::sleep(std::time::Duration::from_secs(60));
-                update_all();
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                // What the card shows: song, play state, like, and the minute (large widget's clock).
+                let minute = chrono::Local::now().format("%H:%M").to_string();
+                if !DIRTY.swap(false, Ordering::Relaxed) && last.1 == minute {
+                    continue;
+                }
+                let key = shown_key();
+                if key != last.0 || minute != last.1 {
+                    last = (key, minute);
+                    update_all();
+                }
             }
         })
         .ok();
+}
+
+static DIRTY: AtomicBool = AtomicBool::new(true);
+
+/// A number for what the card shows (song, playing, liked); the position is not shown.
+fn shown_key() -> u64 {
+    use std::hash::{Hash, Hasher};
+    let n = player().now.get();
+    let id = n.track.as_ref().map(|t| t.id());
+    let liked = n.track.as_ref().is_some_and(|t| engine().liked.with(|l| l.contains(&t.id())));
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (id, n.play_when_ready, liked, n.track.as_ref().and_then(|t| t.art.clone())).hash(&mut h);
+    h.finish()
 }
 
 /// Widgets already on the board from before (after the app restarts).
