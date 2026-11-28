@@ -108,8 +108,8 @@ export component PartyChooser inherits Rectangle {
     }
 }
 
-// The party itself, filling the window.
-export component PartyView inherits Rectangle {
+// The party's light show. It sits inside the big clock, behind the clock (the clock stays on top).
+export component PartyBackground inherits Rectangle {
     background: black;
     if PartyState.mode == 1: Rectangle {
         background: PartyState.flash;
@@ -121,6 +121,10 @@ export component PartyView inherits Rectangle {
         image-fit: fill;
         image-rendering: smooth;
     }
+}
+
+// Over the whole window while the party runs: the mouse, the wheel and the controls (see-through).
+export component PartyView inherits Rectangle {
     TouchArea {
         mouse-cursor: PartyState.controls ? default : none;
         changed mouse-x => { PartyState.mouse-moved(); }

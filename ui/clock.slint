@@ -2,6 +2,7 @@
 // picture). The pictures are drawn in Rust (src/ui/clock.rs) and handed over as images.
 
 import { Theme, Icons, Icon, RoundButton } from "theme.slint";
+import { PartyState, PartyBackground } from "party.slint";
 
 export struct FaceChip {
     label: string,
@@ -167,6 +168,8 @@ export component BigClock inherits Rectangle {
         which: 2;
         source: ClockState.big-scene;
     }
+    // Party mode's lights: behind the clock, so the time always shows on top.
+    if PartyState.mode != 0: PartyBackground { }
     TouchArea {
         clicked => { leave(); }
     }
