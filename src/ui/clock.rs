@@ -57,6 +57,8 @@ struct St {
     anim_at: Option<Instant>,
     loops: [Option<FrameLoop>; 2],
     making: [Option<Making>; 2],
+    /// The "Clock pictures" setting last tick (0 loop, 1 live, 2 still).
+    motion_was: i64,
     flip: [FlipState; 2],
     changed_at: Option<Instant>,
     slide_dir: f32,
@@ -101,7 +103,7 @@ fn make_loop(key: String, base: &Pixmap, scene: Scene, which: usize) -> Making {
                 return;
             }
             let mut pix = base.clone();
-            cd::draw_scene_anim(&mut pix, scene, i as f32 * cd::LOOP_SECS / n as f32);
+            cd::draw_scene_anim(&mut pix, scene, i as f32 * cd::LOOP_SECS / n as f32, true);
             out.push(to_rgb(&pix));
         }
         let _ = tx.send(out);
@@ -363,7 +365,17 @@ fn tick(weak: &Weak<AppWindow>) {
         let slide_dir = s.slide_dir;
         let sec_key = format!("{}|{}|{}|{}|{}|{}", now.timestamp(), face, ink, pal.name, use_24h, scene as u8);
 
-        let anim_t = (s.started.get_or_insert_with(Instant::now).elapsed().as_secs_f64() % cd::LOOP_SECS as f64) as f32;
+        let since_start = s.started.get_or_insert_with(Instant::now).elapsed().as_secs_f64();
+        let anim_t = (since_start % cd::LOOP_SECS as f64) as f32;
+        let live_t = (since_start % 3600.0) as f32;
+        // The "Clock pictures" setting: 0 = ready-made loop, 1 = drawn live, 2 = still.
+        let motion = e.prefs.clock_motion();
+        let motion_changed = s.motion_was != motion;
+        s.motion_was = motion;
+        if motion != 0 {
+            s.loops = [None, None];
+            s.making = [None, None];
+        }
         for (which, on, centered) in [(0usize, strip_on, false), (2, big_on, true)] {
             let bi = which / 2;
             if !on {
@@ -377,7 +389,7 @@ fn tick(weak: &Weak<AppWindow>) {
             // covers the big one).
             let (w, h) = s.sizes[which];
             let key = format!("{w}x{h}|{}|{:?}", pal.name, scene);
-            let mut fresh = false;
+            let mut fresh = motion_changed;
             if w > 0 && h > 0 && s.keys[which] != key {
                 if let Some(mut pix) = Pixmap::new(w, h) {
                     cd::draw_scene(&mut pix, scene, &pal, which == 0);
@@ -388,8 +400,8 @@ fn tick(weak: &Weak<AppWindow>) {
                 s.loops[bi] = None;
                 s.making[bi] = None;
             }
-            let moves = cd::scene_moves(scene) && s.keys[which] == key;
-            if moves && s.loops[bi].is_none() && s.making[bi].as_ref().map_or(true, |m| m.key != key) {
+            let moves = cd::scene_moves(scene) && s.keys[which] == key && motion != 2;
+            if moves && motion == 0 && s.loops[bi].is_none() && s.making[bi].as_ref().map_or(true, |m| m.key != key) {
                 if let Some(base) = s.scene_base[bi].as_ref() {
                     s.making[bi] = Some(make_loop(key.clone(), base, scene, which));
                 }
@@ -425,7 +437,11 @@ fn tick(weak: &Weak<AppWindow>) {
                 if let Some(base) = s.scene_base[bi].as_ref() {
                     let img = if animate {
                         let mut pix = base.clone();
-                        cd::draw_scene_anim(&mut pix, scene, anim_t);
+                        if motion == 1 {
+                            cd::draw_scene_anim(&mut pix, scene, live_t, false);
+                        } else {
+                            cd::draw_scene_anim(&mut pix, scene, anim_t, true);
+                        }
                         to_image(&pix)
                     } else {
                         to_image(base)

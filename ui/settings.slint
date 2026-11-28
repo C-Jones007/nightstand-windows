@@ -40,6 +40,7 @@ export global SettingsState {
     in property <string> status;
     in property <bool> syncing;
     in property <int> similar;
+    in property <int> clock-motion;
     in property <bool> leveler;
     in property <int> crossfade;
     in property <bool> play-after-close;
@@ -65,6 +66,7 @@ export global SettingsState {
     callback sync();
     callback shuffle();
     callback set-similar(int);
+    callback set-clock-motion(int);
     callback set-leveler(bool);
     callback set-crossfade(int);
     callback set-play-after-close(bool);
@@ -658,6 +660,22 @@ export component SettingsPage inherits Rectangle {
                     on: SettingsState.use-24h;
                     toggled(v) => { SettingsState.set-24h(v); }
                 }
+                Big { text: "Clock pictures"; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    for l[i] in ["Smooth loop", "Drawn live", "Still"]: Chip {
+                        text: l;
+                        on: SettingsState.clock-motion == i;
+                        clicked => { SettingsState.set-clock-motion(i); }
+                    }
+                }
+                Info {
+                    text: SettingsState.clock-motion == 0 ? "The moving parts are made once as a 6-second loop and played back. Low CPU, but uses more memory (about 100–250 MB)."
+                        : SettingsState.clock-motion == 1 ? "The moving parts are drawn fresh every frame and never repeat. Uses more CPU, which may slow the computer or drain the battery."
+                        : "The pictures don't move. Uses the least CPU and memory.";
+                }
+                Info { text: "Note: moving pictures can affect how much CPU, memory and battery the app uses."; }
 
                 // ---- About
                 SectionTitle { text: "ABOUT"; }

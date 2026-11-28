@@ -135,6 +135,8 @@ impl Prefs {
     b_pref!(play_after_close, set_play_after_close, "play_after_close", true);
     b_pref!(start_with_windows, set_start_with_windows, "start_with_windows", false);
     b_pref!(taskbar_player, set_taskbar_player, "taskbar_player", false);
+    // How the clock pictures move: 0 = ready-made loop, 1 = drawn live every frame, 2 = still.
+    l_pref!(clock_motion, set_clock_motion, "clock_motion", 0);
     l_pref!(crossfade_sec, set_crossfade_sec, "crossfade", 8);
     l_pref!(genres_built_at, set_genres_built_at, "genres_built", 0);
     l_pref!(last_update_check, set_last_update_check, "update_checked", 0);

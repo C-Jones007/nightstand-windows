@@ -731,26 +731,29 @@ pub const LOOP_SECS: f32 = 6.0;
 
 /// A wave speed (radians a second) nudged to the nearest one that fits the loop a whole number
 /// of times, so the last frame leads smoothly into the first.
-fn lw(f: f32) -> f32 {
+fn lw(lp: bool, f: f32) -> f32 {
+    if !lp {
+        return f;
+    }
     let base = std::f32::consts::TAU / LOOP_SECS;
     (f / base).round().max(1.0) * base
 }
 
 /// A repeating 0..1 value from a seed and a time (for particles that loop). The speed is nudged
 /// so it repeats a whole number of times in the loop.
-fn cycle(seed: f32, t: f32, speed: f32) -> f32 {
-    let sp = (speed * LOOP_SECS).round().max(1.0) / LOOP_SECS;
+fn cycle(lp: bool, seed: f32, t: f32, speed: f32) -> f32 {
+    let sp = if lp { (speed * LOOP_SECS).round().max(1.0) / LOOP_SECS } else { speed };
     (seed + t * sp).rem_euclid(1.0)
 }
 
 /// The moving parts of a picture at time `t` (seconds), drawn over `draw_scene`'s still parts:
 /// light on the water, twinkling and shooting stars, flames and rising embers, mist and fireflies.
-/// Everything repeats every `LOOP_SECS`.
-pub fn draw_scene_anim(pix: &mut Pixmap, scene: Scene, t: f32) {
+/// With `lp` everything repeats every `LOOP_SECS` (for the stored loop); without it, nothing repeats.
+pub fn draw_scene_anim(pix: &mut Pixmap, scene: Scene, t: f32, lp: bool) {
     let (w, h) = (pix.width() as f32, pix.height() as f32);
     let id = Transform::identity();
     let m = w.min(h);
-    let t = t.rem_euclid(LOOP_SECS);
+    let t = if lp { t.rem_euclid(LOOP_SECS) } else { t };
     let moon = if w > h * 2.0 { (w * 0.64, h * 0.32) } else { (w * 0.9, h * 0.09) };
     match scene {
         Scene::None => {}
@@ -761,19 +764,19 @@ pub fn draw_scene_anim(pix: &mut Pixmap, scene: Scene, t: f32) {
             // The sun's path on the water: rippling lines.
             for i in 0..6 {
                 let fi = i as f32;
-                let y = horizon + sea * (fi + 0.6) / 6.0 + (t * lw(1.1) + fi).sin() * m * 0.002;
-                let half = m * (0.10 - fi * 0.012) * (1.0 + 0.18 * (t * lw(1.4) + fi * 1.7).sin());
-                let dx = (t * lw(0.7) + fi * 2.1).sin() * m * 0.012;
-                let a = (85.0 + 34.0 * (t * lw(2.0) + fi).sin()) as u8;
+                let y = horizon + sea * (fi + 0.6) / 6.0 + (t * lw(lp, 1.1) + fi).sin() * m * 0.002;
+                let half = m * (0.10 - fi * 0.012) * (1.0 + 0.18 * (t * lw(lp, 1.4) + fi * 1.7).sin());
+                let dx = (t * lw(lp, 0.7) + fi * 2.1).sin() * m * 0.012;
+                let a = (85.0 + 34.0 * (t * lw(lp, 2.0) + fi).sin()) as u8;
                 line(pix, sx - half + dx, y, sx + half + dx, y, m * 0.008, ca(0xFFFFC98A, a), false, id);
             }
             // Glints on the sea, swaying a little and sparkling.
             let mut r = fastrand::Rng::with_seed(21);
             for _ in 0..26 {
                 let (sx0, sy, sp, ph) = (r.f32(), r.f32(), 0.01 + r.f32() * 0.02, r.f32() * 6.28);
-                let x = sx0 * w + (t * lw(1.0) + ph).sin() * m * 0.015;
+                let x = sx0 * w + (t * lw(lp, 1.0) + ph).sin() * m * 0.015;
                 let y = horizon + sea * (0.08 + sy * 0.9);
-                let a = ((t * lw(1.5 + sp * 40.0) + ph).sin() * 0.5 + 0.5).powi(3);
+                let a = ((t * lw(lp, 1.5 + sp * 40.0) + ph).sin() * 0.5 + 0.5).powi(3);
                 let len = m * (0.006 + sy * 0.012);
                 line(pix, x - len, y, x + len, y, m * 0.003, ca(0xFFFFE2B8, (a * 170.0) as u8), false, id);
             }
@@ -789,13 +792,13 @@ pub fn draw_scene_anim(pix: &mut Pixmap, scene: Scene, t: f32) {
                 if (x - moon.0).hypot(y - moon.1) < mr * 1.3 {
                     continue;
                 }
-                let a = base * (0.55 + 0.45 * (t * lw(sp) + ph).sin());
+                let a = base * (0.55 + 0.45 * (t * lw(lp, sp) + ph).sin());
                 dot(pix, x, y, size, Color::from_rgba8(255, 255, 255, (a * 255.0) as u8), id);
             }
-            // A shooting star once a loop (0.9 s long).
-            let k = (t - 2.0) / 0.9;
+            // A shooting star (0.9 s long): once a loop, or when drawn live every 9 s somewhere new.
+            let (n, k) = if lp { (0.0, (t - 2.0) / 0.9) } else { ((t / 9.0).floor(), (t - (t / 9.0).floor() * 9.0) / 0.9) };
             if (0.0..1.0).contains(&k) {
-                let mut r = fastrand::Rng::with_seed(100);
+                let mut r = fastrand::Rng::with_seed(100 + n as u64);
                 let (x0, y0) = (w * (0.1 + r.f32() * 0.5), h * (0.05 + r.f32() * 0.3));
                 let (dx, dy) = (m * 0.5, m * 0.22);
                 let head = (x0 + dx * k, y0 + dy * k);
@@ -821,7 +824,7 @@ pub fn draw_scene_anim(pix: &mut Pixmap, scene: Scene, t: f32) {
         Scene::Campfire => {
             let (fx, fy) = (w * 0.5, h * 1.02);
             // The fire's light flickers.
-            let flick = (0.5 + 0.25 * (t * lw(7.3)).sin() + 0.15 * (t * lw(13.1) + 1.0).sin() + 0.1 * (t * lw(3.1)).sin()).max(0.0);
+            let flick = (0.5 + 0.25 * (t * lw(lp, 7.3)).sin() + 0.15 * (t * lw(lp, 13.1) + 1.0).sin() + 0.1 * (t * lw(lp, 3.1)).sin()).max(0.0);
             let a = (48.0 * flick) as u32;
             let gr = w.max(h) * 0.6;
             if let Some(g) = circle(fx, fy, gr) {
@@ -831,10 +834,10 @@ pub fn draw_scene_anim(pix: &mut Pixmap, scene: Scene, t: f32) {
             let ly = h * 0.985;
             for i in 0..5 {
                 let fi = i as f32;
-                let x = fx + (fi - 2.0) * (w * 0.035).min(m * 0.05) + (t * lw(3.0) + fi).sin() * m * 0.006;
-                let fh = m * (0.07 + 0.03 * (t * lw(5.0 + fi) + fi * 2.0).sin() + if i == 2 { 0.04 } else { 0.0 });
+                let x = fx + (fi - 2.0) * (w * 0.035).min(m * 0.05) + (t * lw(lp, 3.0) + fi).sin() * m * 0.006;
+                let fh = m * (0.07 + 0.03 * (t * lw(lp, 5.0 + fi) + fi * 2.0).sin() + if i == 2 { 0.04 } else { 0.0 });
                 let fw = (w * 0.03).min(m * 0.045).max(m * 0.028);
-                let lean = (t * lw(2.3) + fi * 1.3).sin() * m * 0.012;
+                let lean = (t * lw(lp, 2.3) + fi * 1.3).sin() * m * 0.012;
                 let mut pb = PathBuilder::new();
                 pb.move_to(x - fw, ly);
                 pb.quad_to(x - fw * 0.9, ly - fh * 0.55, x + lean, ly - fh);
@@ -854,10 +857,10 @@ pub fn draw_scene_anim(pix: &mut Pixmap, scene: Scene, t: f32) {
                 let (x0, y0, sp, ph) = (r.f32(), r.f32(), 0.12 + r.f32() * 0.25, r.f32() * 6.28);
                 let warm = if r.bool() { 0xFFFFB347 } else { 0xFFFF6A1A };
                 let size = m * (0.002 + r.f32() * 0.004);
-                let k = cycle(y0, t, sp);
-                let x = w * (0.35 + x0 * 0.3) + (k * 6.0 + ph + t * lw(1.0)).sin() * m * 0.04 * k + (x0 - 0.5) * w * 0.4 * k;
+                let k = cycle(lp, y0, t, sp);
+                let x = w * (0.35 + x0 * 0.3) + (k * 6.0 + ph + t * lw(lp, 1.0)).sin() * m * 0.04 * k + (x0 - 0.5) * w * 0.4 * k;
                 let y = h * (1.0 - k * 0.8);
-                let a = ((1.0 - k) * (k * 8.0).min(1.0) * (0.6 + 0.4 * (t * lw(9.0) + ph).sin()) * 230.0) as u8;
+                let a = ((1.0 - k) * (k * 8.0).min(1.0) * (0.6 + 0.4 * (t * lw(lp, 9.0) + ph).sin()) * 230.0) as u8;
                 dot(pix, x, y, size, ca(warm, a), id);
             }
         }
@@ -866,7 +869,7 @@ pub fn draw_scene_anim(pix: &mut Pixmap, scene: Scene, t: f32) {
             let sq = Transform::from_scale(1.0, 0.25);
             for i in 0..3 {
                 let fi = i as f32;
-                let x = (fi / 3.0 * 1.2 - 0.1 + (t * lw(1.0) + fi * 2.1).sin() * 0.06) * w;
+                let x = (fi / 3.0 * 1.2 - 0.1 + (t * lw(lp, 1.0) + fi * 2.1).sin() * 0.06) * w;
                 let y = h * (0.78 + fi * 0.05) / 0.25;
                 let rr = w * 0.35;
                 if let Some(g) = circle(x, y, rr) {
@@ -877,9 +880,9 @@ pub fn draw_scene_anim(pix: &mut Pixmap, scene: Scene, t: f32) {
             let mut r = fastrand::Rng::with_seed(17);
             for _ in 0..22 {
                 let (x0, y0, sp, ph) = (r.f32(), r.f32(), 0.2 + r.f32() * 0.4, r.f32() * 6.28);
-                let x = w * x0 + (t * lw(1.0) + ph).sin() * m * 0.05 + (t * lw(2.0) + ph * 2.0).cos() * m * 0.02;
-                let y = h * (0.55 + y0 * 0.4) + (t * lw(1.0) + ph * 1.5).cos() * m * 0.03;
-                let blink = ((t * lw(1.0 + sp * 2.0) + ph).sin() * 0.5 + 0.5).powi(2);
+                let x = w * x0 + (t * lw(lp, 1.0) + ph).sin() * m * 0.05 + (t * lw(lp, 2.0) + ph * 2.0).cos() * m * 0.02;
+                let y = h * (0.55 + y0 * 0.4) + (t * lw(lp, 1.0) + ph * 1.5).cos() * m * 0.03;
+                let blink = ((t * lw(lp, 1.0 + sp * 2.0) + ph).sin() * 0.5 + 0.5).powi(2);
                 let gr = m * 0.012;
                 if let Some(g) = circle(x, y, gr) {
                     fill(pix, &g, &shader_paint(glow(x, y, gr, &[(0.0, (((blink * 150.0) as u32) << 24) | 0xD8FF8A), (1.0, 0x00D8FF8A)])), id);
@@ -895,7 +898,7 @@ pub fn swatch(scene: Scene, p: &Palette, size: u32) -> Option<Pixmap> {
     let mut pix = Pixmap::new(size, size)?;
     let mut inner = Pixmap::new(size, size)?;
     draw_scene(&mut inner, scene, p, false);
-    draw_scene_anim(&mut inner, scene, 0.0);
+    draw_scene_anim(&mut inner, scene, 0.0, true);
     let s = size as f32;
     if scene == Scene::None {
         dot(&mut inner, s / 2.0, s / 2.0, s * 0.32, c(p.surface), Transform::identity());

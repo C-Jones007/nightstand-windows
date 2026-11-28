@@ -77,6 +77,7 @@ pub fn refresh(ui: &AppWindow) {
     st.set_status(e.status.get().into());
     st.set_syncing(e.syncing.get());
     st.set_similar(e.prefs.similar_level() as i32);
+    st.set_clock_motion(e.prefs.clock_motion() as i32);
     st.set_leveler(e.leveler.get());
     st.set_crossfade(e.prefs.crossfade_sec() as i32);
     st.set_play_after_close(e.prefs.play_after_close());
@@ -193,6 +194,10 @@ pub fn wire(ui: &AppWindow) {
                 player().set_queue(l, 0, true);
             }
         });
+    });
+    st.on_set_clock_motion(|i| {
+        engine().prefs.set_clock_motion(i as i64);
+        refresh_later();
     });
     st.on_set_similar(|i| {
         engine().prefs.set_similar_level(i as i64);
