@@ -18,10 +18,10 @@ const IDLE_MS: u64 = 120_000;
 struct St {
     fonts: Option<Fonts>,
     fonts_tried: bool,
-    /// Physical sizes of: strip picture, strip clock, big picture, big clock.
-    sizes: [(u32, u32); 4],
+    /// Physical sizes of: strip picture, strip clock, big picture, big clock, big glass clock.
+    sizes: [(u32, u32); 5],
     /// What each canvas shows now (redraw when this changes).
-    keys: [String; 4],
+    keys: [String; 5],
     moving: [bool; 4],
     flip: [FlipState; 2],
     changed_at: Option<Instant>,
@@ -55,7 +55,7 @@ pub fn wire(ui: &AppWindow) {
         let Some(ui) = weak.upgrade() else { return };
         let k = ui.window().scale_factor();
         let size = ((w * k).round().max(0.0) as u32, (h * k).round().max(0.0) as u32);
-        ST.with(|s| s.borrow_mut().sizes[which.clamp(0, 3) as usize] = size);
+        ST.with(|s| s.borrow_mut().sizes[which.clamp(0, 4) as usize] = size);
     });
     cs.on_wheel(|dy| {
         let ok = ST.with(|s| {
@@ -331,6 +331,18 @@ fn tick(weak: &Weak<AppWindow>) {
                 }
                 s.fonts = Some(fonts);
                 s.keys[fi] = key;
+            }
+        }
+
+        // The liquid glass clock for party mode (kept ready while the big clock shows, so the
+        // party can fade straight to it).
+        let (gw, gh) = s.sizes[4];
+        let gkey = format!("{gw}x{gh}|{}|{use_24h}", now.timestamp());
+        if big_on && gw > 0 && gh > 0 && s.keys[4] != gkey {
+            if let (Some(fonts), Some(mut pix)) = (s.fonts.as_ref(), Pixmap::new(gw, gh)) {
+                cd::draw_glass(&mut pix, fonts, now, use_24h);
+                cs.set_big_glass(to_image(&pix));
+                s.keys[4] = gkey;
             }
         }
 

@@ -108,18 +108,24 @@ export component PartyChooser inherits Rectangle {
     }
 }
 
-// The party's light show. It sits inside the big clock, behind the clock (the clock stays on top).
+// The party's light show. It sits inside the big clock, behind the glass clock. Switching between
+// the strobe and the visuals cross-fades.
 export component PartyBackground inherits Rectangle {
     background: black;
-    if PartyState.mode == 1: Rectangle {
+    Rectangle {
         background: PartyState.flash;
+        opacity: PartyState.mode == 1 ? 1 : 0;
+        animate opacity { duration: 600ms; easing: ease-in-out; }
     }
-    if PartyState.mode == 2: Image {
+    Image {
         source: PartyState.picture;
         width: parent.width;
         height: parent.height;
         image-fit: fill;
         image-rendering: smooth;
+        opacity: PartyState.mode == 2 ? 1 : 0;
+        animate opacity { duration: 600ms; easing: ease-in-out; }
+        visible: self.opacity > 0.001;
     }
 }
 
@@ -137,10 +143,12 @@ export component PartyView inherits Rectangle {
             return reject;
         }
     }
-    // Controls that show for 4 seconds after the mouse moves.
+    // Controls that show for 4 seconds after the mouse moves (at the top, clear of the time,
+    // the date and the song).
     if PartyState.controls: Rectangle {
         width: box.preferred-width;
         height: box.preferred-height;
+        y: 24px;
         border-radius: 16px;
         background: #000A;
         box := VerticalLayout {

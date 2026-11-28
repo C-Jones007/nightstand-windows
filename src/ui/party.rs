@@ -168,8 +168,8 @@ pub fn stop(ui: &AppWindow) {
         s.field = None;
     });
     let ps = ui.global::<PartyState>();
+    // The last picture and colour stay while the party fades out; the next start replaces them.
     ps.set_mode(0);
-    ps.set_picture(Image::default());
     ps.set_chooser_open(false);
 }
 
@@ -258,11 +258,16 @@ fn frame(weak: &Weak<AppWindow>) {
         let (kick, n, levels) = (s.kick, s.n, s.levels);
         let mut rnd = s.rnd;
         let f = s.field.as_mut().unwrap();
-        if n % 6 == 0 || kick > 0.9 {
-            f.plan(look.warp, t, kick);
+        // The music drives every look: the bass and the beats speed up and push each look's own
+        // movement (worked out again often, so it follows the music closely), and colours jump
+        // on a beat.
+        let bass = (levels[0] + levels[1] + levels[2]) / 3.0;
+        let pump = 0.7 + 1.2 * bass + 1.5 * kick;
+        if n % 3 == 0 || kick > 0.9 {
+            f.plan(look.warp, t, kick, pump);
         }
         f.flow(look.fade - (kick * 4.0) as i32);
-        f.paint(look.shape, &levels, t, t * look.hue_speed, kick, &mut rnd);
+        f.paint(look.shape, &levels, t, t * look.hue_speed + kick * 0.15, kick, &mut rnd);
         // The picture moves 60 times a second but is shown 30 times: stretching it over the
         // whole window is the costly part.
         if n % 2 == 0 {
@@ -328,7 +333,8 @@ impl Field {
         (self.cy + ny * self.cy) as i32
     }
 
-    fn plan(&mut self, warp: i32, t: f32, kick: f32) {
+    /// `pump` (about 1 with average music) scales how far the picture moves each frame.
+    fn plan(&mut self, warp: i32, t: f32, kick: f32, pump: f32) {
         let (w, h, cx, cy) = (self.w, self.h, self.cx, self.cy);
         use std::f32::consts::PI;
         for y in 0..h {
@@ -336,7 +342,8 @@ impl Field {
                 let dx = (x as f32 - cx) / cx;
                 let dy = (y as f32 - cy) / cy;
                 let r = (dx * dx + dy * dy).sqrt() + 1e-4;
-                let mut a = dy.atan2(dx);
+                let a0 = dy.atan2(dx);
+                let mut a = a0;
                 let mut rr = r;
                 let (mut ox, mut oy) = (0.0f32, 0.0f32);
                 match warp {
@@ -378,6 +385,14 @@ impl Field {
                     }
                     _ => {}
                 }
+                // The music's push: more movement on loud bass and beats, less in quiet parts.
+                // (The kaleidoscope folds the angle, so only its zoom is pushed.)
+                rr = r + (rr - r) * pump;
+                if warp != 6 {
+                    a = a0 + (a - a0) * pump;
+                }
+                ox *= pump;
+                oy *= pump;
                 let sx = ((cx + (rr * a.cos() + ox) * cx) as i32).clamp(0, w as i32 - 1) as usize;
                 let sy = ((cy + (rr * a.sin() + oy) * cy) as i32).clamp(0, h as i32 - 1) as usize;
                 self.src[y * w + x] = sy * w + sx;
@@ -446,8 +461,9 @@ impl Field {
                 }
             }
             2 => {
-                let count = (15.0 + kick * 160.0) as i32;
-                let reach = 0.15 + 0.45 * kick;
+                // Sparks all the time with the loudness, a burst on each beat.
+                let count = (10.0 + loud * 70.0 + kick * 160.0) as i32;
+                let reach = 0.12 + 0.3 * loud + 0.45 * kick;
                 for _ in 0..count {
                     let ang = rand(rnd) * 2.0 * PI;
                     let rad = reach * rand(rnd);
@@ -471,7 +487,7 @@ impl Field {
                 }
             }
             4 => {
-                let count = (6.0 + loud * 50.0) as i32;
+                let count = (6.0 + loud * 50.0 + kick * 60.0) as i32;
                 for _ in 0..count {
                     let nx = (rand(rnd) * 2.0 - 1.0) * 0.8;
                     let ny = (rand(rnd) * 2.0 - 1.0) * 0.8;

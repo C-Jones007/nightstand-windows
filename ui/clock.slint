@@ -28,6 +28,8 @@ export global ClockState {
     in property <image> strip-face;
     in property <image> big-scene;
     in property <image> big-face;
+    // The big clock in liquid glass (shown during party mode).
+    in property <image> big-glass;
     // The clock area's own colours (a picture has its own).
     in property <color> text;
     in property <color> muted;
@@ -168,8 +170,6 @@ export component BigClock inherits Rectangle {
         which: 2;
         source: ClockState.big-scene;
     }
-    // Party mode's lights: behind the clock, so the time always shows on top.
-    if PartyState.mode != 0: PartyBackground { }
     TouchArea {
         clicked => { leave(); }
     }
@@ -195,6 +195,36 @@ export component BigClock inherits Rectangle {
             font-size: 17px;
             horizontal-alignment: center;
             overflow: elide;
+        }
+    }
+    // Party mode: its lights with the clock in liquid glass on top. The whole layer fades in over
+    // the normal clock (and out again), so the clock changes smoothly from normal to glass.
+    Rectangle {
+        opacity: PartyState.mode != 0 ? 1 : 0;
+        animate opacity { duration: 700ms; easing: ease-in-out; }
+        visible: self.opacity > 0.001;
+        PartyBackground { }
+        VerticalLayout {
+            padding: 40px;
+            spacing: 8px;
+            Canvas {
+                which: 4;
+                source: ClockState.big-glass;
+                vertical-stretch: 1;
+            }
+            Text {
+                text: ClockState.long-date;
+                color: #FFFFFFD0;
+                font-size: 22px;
+                horizontal-alignment: center;
+            }
+            if ClockState.song != "": Text {
+                text: ClockState.song;
+                color: #FFFFFFB0;
+                font-size: 17px;
+                horizontal-alignment: center;
+                overflow: elide;
+            }
         }
     }
     RoundButton {

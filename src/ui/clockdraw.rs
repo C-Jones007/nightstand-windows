@@ -278,6 +278,47 @@ pub(super) fn stroke_text(pix: &mut Pixmap, t: &Text, x: f32, y: f32, col: Color
     }
 }
 
+// ---- Liquid glass (the big clock during party mode) -----------------------------------------
+
+/// One piece of text as liquid glass at x, y: a soft shadow, a see-through frosted body with a
+/// bright band across the top (like light on a curved glass surface), and a light rim.
+fn glass_text(pix: &mut Pixmap, t: &Text, x: f32, y: f32, s: f32) {
+    let Some(p) = &t.path else { return };
+    let at = Transform::from_translate(x, y);
+    // A soft shadow around the glass, a little below it, so it lifts off the lights. Only the
+    // edges get it: the inside stays clear so the lights shine through.
+    for (k, al) in [(0.05, 0x12u32), (0.028, 0x1C), (0.014, 0x26)] {
+        let sh = Stroke { width: s * k, line_join: LineJoin::Round, ..Default::default() };
+        pix.stroke_path(p, &solid(c(al << 24)), &sh, at.pre_translate(0.0, s * 0.03), None);
+    }
+    // The frosted body: bright at the top, a sharp edge just above the middle, a faint glow below.
+    let h = t.height.max(1.0);
+    let body = vgrad(0.0, h, &[(0.0, 0x8CFF_FFFF), (0.42, 0x4AFF_FFFF), (0.47, 0x1EFF_FFFF), (0.85, 0x22FF_FFFF), (1.0, 0x40FF_FFFF)]);
+    fill(pix, p, &shader_paint(body), at);
+    // The rim: bright at the top, fading lower down.
+    let rim = vgrad(0.0, h, &[(0.0, 0xF0FF_FFFF), (0.5, 0x90FF_FFFF), (1.0, 0x50FF_FFFF)]);
+    let st = Stroke { width: (s * 0.014).max(1.2), line_join: LineJoin::Round, ..Default::default() };
+    pix.stroke_path(p, &shader_paint(rim), &st, at, None);
+}
+
+/// The big clock in liquid glass: hours and minutes, with the seconds small beside them.
+pub fn draw_glass(pix: &mut Pixmap, fonts: &Fonts, now: DateTime<Local>, use_24h: bool) {
+    let (w, h) = (pix.width() as f32, pix.height() as f32);
+    if w < 4.0 || h < 4.0 {
+        return;
+    }
+    let hm = if use_24h { now.format("%H:%M").to_string() } else { now.format("%-I:%M").to_string() };
+    let sec = now.format("%S").to_string();
+    let s = (w / (hm.len() as f32 * 0.6 + 0.7)).min(h / 1.12);
+    let big = text(fonts, &hm, s, Weight::Bold);
+    let small = text(fonts, &sec, s * 0.28, Weight::Bold);
+    let cw = big.width + s * 0.08 + small.width;
+    let x = (w - cw) / 2.0;
+    let y = (h - big.height) / 2.0;
+    glass_text(pix, &big, x, y, s);
+    glass_text(pix, &small, x + big.width + s * 0.08, y + big.baseline - small.baseline, s * 0.4);
+}
+
 // ---- Faces --------------------------------------------------------------------------------------
 
 /// Remembers what the Flip face showed, to animate digits that change.
