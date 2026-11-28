@@ -97,8 +97,10 @@ pub(super) fn line(pix: &mut Pixmap, x0: f32, y0: f32, x1: f32, y1: f32, width: 
     }
 }
 pub(super) fn rect(pix: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, paint: &Paint, t: Transform) {
+    // As a path: tiny-skia's own fill_rect can trip over very thin rectangles (e.g. the 1.4 px
+    // bar of the skip sign at 100% scale) and stop the thread.
     if let Some(r) = Rect::from_xywh(x, y, w.max(0.1), h.max(0.1)) {
-        pix.fill_rect(r, paint, t, None);
+        fill(pix, &PathBuilder::from_rect(r), paint, t);
     }
 }
 pub(super) fn round_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {

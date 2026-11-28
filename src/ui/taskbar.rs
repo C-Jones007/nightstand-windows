@@ -1,11 +1,12 @@
 //! The taskbar player: a small card on the Windows taskbar, in the place of the Widgets (weather)
 //! button (turn Widgets off in Windows' taskbar settings first). It shows the cover, the song
 //! name and "Playing / Paused" (and a heart when liked). With the mouse on it, it grows upwards
-//! into a player: cover, name, artists, time slider, previous / play / next, like and repeat.
+//! into a player: cover, name, artists, volume, time slider, previous / play / next, like and repeat.
+//! There is one on every screen's taskbar.
 //!
 //! Idea and placement from MechanicWB's now-playing-taskbar-widget (MIT licence): a top-most
 //! tool window owned by the taskbar, so it stays above it. Drawn with tiny-skia as a layered
-//! window (see-through corners). It runs on its own thread with its own message loop.
+//! window (see-through corners). All of them run on one thread with its own message loop.
 
 use super::clockdraw::{c, Fonts, Weight};
 use super::look;
@@ -14,23 +15,27 @@ use crate::audio::player::player;
 use crate::core::engine::engine;
 use crate::core::log;
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Instant;
 use tiny_skia::{Pixmap, Transform};
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
-use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-/// Is the thread running (the setting is on)?
+/// Is the setting on?
 static RUNNING: AtomicBool = AtomicBool::new(false);
-/// Our window (0 when there is none).
-static HWND_NOW: AtomicIsize = AtomicIsize::new(0);
+/// Which start this is (a quick off/on never leaves two threads running).
+static GEN: AtomicU32 = AtomicU32::new(0);
+/// The thread's id (0 when it is not running), to tell it to stop.
+static THREAD: AtomicU32 = AtomicU32::new(0);
 
 // Sizes in logical pixels.
 const STRIP_W: f32 = 230.0;
@@ -44,13 +49,14 @@ const GROW_MS: f32 = 160.0;
 pub fn set_enabled(on: bool) {
     if on {
         if !RUNNING.swap(true, Ordering::SeqCst) {
-            std::thread::Builder::new().name("taskbar".into()).spawn(run_loop).ok();
+            let gen = GEN.fetch_add(1, Ordering::SeqCst) + 1;
+            std::thread::Builder::new().name("taskbar".into()).spawn(move || run_loop(gen)).ok();
         }
     } else if RUNNING.swap(false, Ordering::SeqCst) {
-        let h = HWND_NOW.load(Ordering::SeqCst);
-        if h != 0 {
+        let t = THREAD.load(Ordering::SeqCst);
+        if t != 0 {
             unsafe {
-                let _ = PostMessageW(Some(HWND(h as _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+                let _ = PostThreadMessageW(t, WM_QUIT, WPARAM(0), LPARAM(0));
             }
         }
     }
@@ -75,36 +81,56 @@ fn reg_dword(name: PCWSTR) -> Option<u32> {
 
 // ---- The thread --------------------------------------------------------------------------------
 
-/// Makes the window and runs it. When Explorer restarts (the taskbar goes away, and our window
-/// with it), waits for the new taskbar and starts again.
-fn run_loop() {
-    while RUNNING.load(Ordering::SeqCst) {
+/// Runs the players. When Explorer restarts (the taskbars go away, and our windows with them),
+/// waits for the new taskbar and starts again.
+fn run_loop(gen: u32) {
+    let mine = || RUNNING.load(Ordering::SeqCst) && GEN.load(Ordering::SeqCst) == gen;
+    while mine() {
         if unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.is_err() {
             std::thread::sleep(std::time::Duration::from_secs(1));
             continue;
         }
-        if let Err(e) = unsafe { run_window() } {
+        if let Err(e) = unsafe { run_windows(gen) } {
             log::w("Taskbar", format!("taskbar player failed: {e}"));
             std::thread::sleep(std::time::Duration::from_secs(5));
         }
-        HWND_NOW.store(0, Ordering::SeqCst);
-        if RUNNING.load(Ordering::SeqCst) {
+        if mine() {
             std::thread::sleep(std::time::Duration::from_secs(2));
         }
     }
 }
 
-struct St {
+/// What all the players share: fonts, the cover, and the taskbar setting.
+struct Shared {
     fonts: Option<Fonts>,
+    cover_url: Option<String>,
+    cover: Option<Pixmap>,
+    /// 0 = not asked, 1 = downloading, 2 = can't be read (stop trying).
+    cover_tries: u8,
+    /// Taskbar icons centred? (read from the registry every few seconds, not every tick)
+    centred: (bool, Option<Instant>),
+}
+
+#[derive(Clone, Copy)]
+enum Drag {
+    /// Moving through the song (0..1 along the time slider).
+    Seek(f32),
+    /// Changing the volume (applied as it moves).
+    Volume,
+}
+
+/// One player, on one taskbar.
+struct Win {
+    /// The taskbar it sits on.
+    tray: HWND,
+    /// The main taskbar (with the clock and tray icons) or another screen's.
+    primary: bool,
     k: f32,
     hover: bool,
     /// 0 = small strip, 1 = full card (moves between them for the grow animation).
     grow: f32,
     grow_from: (f32, Instant),
-    drag: Option<f32>,
-    cover_url: Option<String>,
-    cover: Option<Pixmap>,
-    cover_tries: u8,
+    drag: Option<Drag>,
     hidden: bool,
     /// The strip's place on screen (physical pixels): left, top.
     at: (i32, i32),
@@ -115,11 +141,15 @@ struct St {
     card: Option<(u64, Pixmap)>,
     /// The bitmap handed to Windows (kept, so nothing is made per frame).
     surface: Option<Surface>,
-    /// Taskbar icons centred? (read from the registry every few seconds, not every tick)
-    centred: (bool, Option<Instant>),
     animating: bool,
     /// Frames drawn in the current animation (test builds log it).
     frames: u32,
+}
+
+impl Win {
+    fn new(tray: HWND, primary: bool) -> Win {
+        Win { tray, primary, k: 1.0, hover: false, grow: 0.0, grow_from: (0.0, Instant::now()), drag: None, hidden: false, at: (0, 0), last_frame: (0, 0, -1, (0, 0)), strip: None, card: None, surface: None, animating: false, frames: 0 }
+    }
 }
 
 /// A memory bitmap Windows can show directly (BGRA, premultiplied).
@@ -143,59 +173,137 @@ impl Drop for Surface {
 }
 
 thread_local! {
-    static ST: RefCell<St> = RefCell::new(St { fonts: None, k: 1.0, hover: false, grow: 0.0, grow_from: (0.0, Instant::now()), drag: None, cover_url: None, cover: None, cover_tries: 0, hidden: false, at: (0, 0), last_frame: (0, 0, -1, (0, 0)), strip: None, card: None, surface: None, centred: (true, None), animating: false, frames: 0 });
+    static SHARED: RefCell<Shared> = const { RefCell::new(Shared { fonts: None, cover_url: None, cover: None, cover_tries: 0, centred: (true, None) }) };
+    /// The players, by their window.
+    static WINS: RefCell<HashMap<isize, Win>> = RefCell::new(HashMap::new());
+}
+
+/// Runs f on the player of window h (None if h is not one of ours, e.g. while it is being made).
+fn with_win<R>(h: HWND, f: impl FnOnce(&mut Win) -> R) -> Option<R> {
+    WINS.with(|w| w.borrow_mut().get_mut(&(h.0 as isize)).map(f))
 }
 
 const TIMER: usize = 1;
 /// Posted to itself while the card grows or shrinks: one frame per screen refresh.
 const WM_ANIM: u32 = WM_APP + 1;
+const CLASS: PCWSTR = w!("NightstandTaskbarPlayer");
 
-unsafe fn run_window() -> windows::core::Result<()> {
-    let tray = unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }?;
+unsafe fn run_windows(gen: u32) -> windows::core::Result<()> {
     let inst = unsafe { GetModuleHandleW(None) }?;
-    let class = w!("NightstandTaskbarPlayer");
-    let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: inst.into(), lpszClassName: class, hCursor: unsafe { LoadCursorW(None, IDC_HAND) }.unwrap_or_default(), ..Default::default() };
+    let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: inst.into(), lpszClassName: CLASS, hCursor: unsafe { LoadCursorW(None, IDC_HAND) }.unwrap_or_default(), ..Default::default() };
     unsafe { RegisterClassW(&wc) };
-    ST.with(|s| {
+    SHARED.with(|s| {
         let mut s = s.borrow_mut();
         if s.fonts.is_none() {
             s.fonts = Fonts::load();
         }
-        s.grow = 0.0;
-        s.hover = false;
-        s.animating = false;
-        s.last_frame = (0, 0, -1, (0, 0));
-        s.surface = None;
     });
-    // Owned by the taskbar (stays above it), top-most, never takes the keyboard, no taskbar button.
-    let hwnd = unsafe {
-        CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, class, &HSTRING::from("Nightstand taskbar player"), WS_POPUP, 0, 0, 10, 10, Some(tray), None, Some(inst.into()), None)
-    }?;
-    HWND_NOW.store(hwnd.0 as isize, Ordering::SeqCst);
-    unsafe {
-        SetTimer(Some(hwnd), TIMER, 50, None);
+    THREAD.store(unsafe { GetCurrentThreadId() }, Ordering::SeqCst);
+    // Turned off between the start and now: stop (the message telling us may have come too early).
+    if !RUNNING.load(Ordering::SeqCst) || GEN.load(Ordering::SeqCst) != gen {
+        THREAD.store(0, Ordering::SeqCst);
+        return Ok(());
     }
-    tick(hwnd);
+    sync_windows();
+    // Every second: a player for each taskbar (screens come and go).
+    let sync_timer = unsafe { SetTimer(None, 0, 1000, None) };
     log::i("Taskbar", "taskbar player on");
     let mut msg = MSG::default();
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
+        if msg.hwnd.is_invalid() && msg.message == WM_TIMER {
+            if !sync_windows() {
+                break; // the taskbar is gone (Explorer restarting)
+            }
+            continue;
+        }
         unsafe {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
     }
+    unsafe {
+        let _ = KillTimer(None, sync_timer);
+    }
+    THREAD.store(0, Ordering::SeqCst);
+    let left: Vec<isize> = WINS.with(|w| w.borrow().keys().copied().collect());
+    for h in left {
+        unsafe {
+            let _ = DestroyWindow(HWND(h as _));
+        }
+    }
+    WINS.with(|w| w.borrow_mut().clear());
     log::i("Taskbar", "taskbar player off");
     Ok(())
 }
 
+/// Makes a player for each taskbar that has none, and closes the ones whose taskbar went.
+/// False when the main taskbar is gone.
+fn sync_windows() -> bool {
+    let Ok(primary) = (unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }) else { return false };
+    let mut trays = vec![(primary, true)];
+    // Other screens' taskbars. EnumWindows takes a list first; stepping with FindWindowEx can
+    // skip a window when the order changes meanwhile (our players move to the top all the time),
+    // which would close and reopen a player.
+    unsafe extern "system" fn found(h: HWND, lp: LPARAM) -> windows::core::BOOL {
+        let mut cls = [0u16; 32];
+        let n = unsafe { GetClassNameW(h, &mut cls) } as usize;
+        if String::from_utf16_lossy(&cls[..n]) == "Shell_SecondaryTrayWnd" {
+            unsafe { &mut *(lp.0 as *mut Vec<(HWND, bool)>) }.push((h, false));
+        }
+        true.into()
+    }
+    unsafe {
+        let _ = EnumWindows(Some(found), LPARAM(&mut trays as *mut _ as isize));
+    }
+    // Close players whose taskbar is gone.
+    let gone: Vec<isize> = WINS.with(|w| w.borrow().iter().filter(|(_, v)| !trays.iter().any(|(t, _)| *t == v.tray) || !unsafe { IsWindow(Some(v.tray)) }.as_bool()).map(|(k, _)| *k).collect());
+    for h in gone {
+        unsafe {
+            let _ = DestroyWindow(HWND(h as _));
+        }
+    }
+    // Open players on new taskbars.
+    for (tray, is_primary) in trays {
+        if WINS.with(|w| w.borrow().values().any(|v| v.tray == tray)) {
+            continue;
+        }
+        let Ok(inst) = (unsafe { GetModuleHandleW(None) }) else { continue };
+        // Owned by the taskbar (stays above it), top-most, never takes the keyboard, no taskbar button.
+        let made = unsafe { CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, CLASS, &HSTRING::from("Nightstand taskbar player"), WS_POPUP, 0, 0, 10, 10, Some(tray), None, Some(inst.into()), None) };
+        match made {
+            Ok(h) => {
+                WINS.with(|w| w.borrow_mut().insert(h.0 as isize, Win::new(tray, is_primary)));
+                unsafe {
+                    SetTimer(Some(h), TIMER, 50, None);
+                }
+                tick(h);
+            }
+            Err(e) => log::w("Taskbar", format!("taskbar player window: {e}")),
+        }
+    }
+    true
+}
+
 unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // A mistake while drawing the taskbar player must not close the whole app (a panic can't
+    // leave this function; it would end the process).
+    match std::panic::catch_unwind(|| unsafe { handle(h, msg, wp, lp) }) {
+        Ok(r) => r,
+        Err(_) => {
+            log::w("Taskbar", format!("taskbar player error (message {msg:#x}); carrying on"));
+            LRESULT(0)
+        }
+    }
+}
+
+unsafe fn handle(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let pt = || {
-        let k = ST.with(|s| s.borrow().k);
+        let k = with_win(h, |s| s.k).unwrap_or(1.0);
         ((lp.0 & 0xFFFF) as i16 as f32 / k, ((lp.0 >> 16) & 0xFFFF) as i16 as f32 / k)
     };
     match msg {
         WM_TIMER => {
-            if !ST.with(|s| s.borrow().animating) {
+            if with_win(h, |s| !s.animating).unwrap_or(false) {
                 tick(h);
             }
             LRESULT(0)
@@ -211,28 +319,36 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
-            let (x, y) = pt();
-            let (dragging, hover) = ST.with(|s| (s.borrow().drag.is_some(), s.borrow().hover));
-            if dragging {
-                let f = slider_frac(x, y);
-                ST.with(|s| s.borrow_mut().drag = Some(f));
-                paint(h);
-            } else if !hover {
+            let (x, _) = pt();
+            let Some((drag, hover)) = with_win(h, |s| (s.drag, s.hover)) else { return LRESULT(0) };
+            match drag {
+                Some(Drag::Seek(_)) => {
+                    with_win(h, |s| s.drag = Some(Drag::Seek(slider_frac(SLIDER, x))));
+                    paint(h);
+                }
+                Some(Drag::Volume) => {
+                    set_volume(slider_frac(VOLUME, x));
+                    paint(h);
+                }
                 // The mouse just came onto the strip: start growing now, not at the next tick.
-                tick(h);
+                None if !hover => tick(h),
+                None => {}
             }
             LRESULT(0)
         }
         WM_LBUTTONUP => {
-            if let Some(f) = ST.with(|s| s.borrow_mut().drag.take()) {
+            if let Some(d) = with_win(h, |s| s.drag.take()).flatten() {
                 unsafe {
                     let _ = ReleaseCapture();
                 }
-                let p = player();
-                let d = p.now.with(|n| n.duration_ms);
-                if d > 0 {
-                    p.seek_to((f * d as f32) as i64);
+                if let Drag::Seek(f) = d {
+                    let p = player();
+                    let dur = p.now.with(|n| n.duration_ms);
+                    if dur > 0 {
+                        p.seek_to((f * dur as f32) as i64);
+                    }
                 }
+                paint(h);
             }
             LRESULT(0)
         }
@@ -241,24 +357,38 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as f64 / 120.0;
             let p = player();
             p.set_volume((p.volume() + delta * 0.05).clamp(0.0, 1.0));
+            paint(h);
             LRESULT(0)
         }
         WM_DESTROY => {
             unsafe {
                 let _ = KillTimer(Some(h), TIMER);
-                PostQuitMessage(0);
             }
+            WINS.with(|w| w.borrow_mut().remove(&(h.0 as isize)));
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(h, msg, wp, lp) },
     }
 }
 
+/// Sets the volume from the slider (only when it moved a whole step, so it is not saved on
+/// every small mouse move).
+fn set_volume(v: f32) {
+    let p = player();
+    let v = (v as f64 * 100.0).round() / 100.0;
+    if (p.volume() - v).abs() >= 0.005 {
+        p.set_volume(v);
+    }
+}
+
 // ---- Place, hover and the grow animation --------------------------------------------------------
 
-/// Runs every 50 ms: follows the taskbar, hides for full-screen apps, checks the mouse and redraws.
+/// Runs every 50 ms: follows its taskbar, hides for full-screen apps, checks the mouse and redraws.
 fn tick(h: HWND) {
-    let Ok(tray) = (unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }) else { return };
+    let Some((tray, primary)) = with_win(h, |s| (s.tray, s.primary)) else { return };
+    if !unsafe { IsWindow(Some(tray)) }.as_bool() {
+        return;
+    }
     let mut tr = RECT::default();
     unsafe {
         let _ = GetWindowRect(tray, &mut tr);
@@ -267,18 +397,18 @@ fn tick(h: HWND) {
     let k = if dpi > 0 { dpi as f32 / 96.0 } else { super::shell::dpi_scale() };
     let band = (tr.bottom - tr.top).max(1);
     let (sw, sh) = ((STRIP_W * k) as i32, (STRIP_H * k) as i32);
-    // Where the Widgets button sits: far left when the icons are centred; else left of the
-    // clock and tray icons.
-    let centred_now = ST.with(|s| {
+    let centred_now = SHARED.with(|s| {
         let mut s = s.borrow_mut();
         if s.centred.1.is_none_or(|t| t.elapsed().as_secs() >= 3) {
             s.centred = (centred(), Some(Instant::now()));
         }
         s.centred.0
     });
+    // Where the Widgets button sits: far left when the icons are centred; else left of the
+    // clock and tray icons. Other screens' taskbars only have a clock at the right.
     let x = if centred_now {
         tr.left + (8.0 * k) as i32
-    } else {
+    } else if primary {
         let mut nr = RECT { left: tr.right - (300.0 * k) as i32, ..Default::default() };
         if let Ok(n) = unsafe { FindWindowExW(Some(tray), None, w!("TrayNotifyWnd"), None) } {
             unsafe {
@@ -286,17 +416,18 @@ fn tick(h: HWND) {
             }
         }
         nr.left - sw - (8.0 * k) as i32
+    } else {
+        tr.right - sw - (130.0 * k) as i32
     };
     let y = tr.top + (band - sh) / 2;
 
-    // Hidden while a full-screen app (a game, a video) is in front.
+    // Hidden while a full-screen app (a game, a video) is in front on this screen.
     let full = fullscreen_in_front(tray);
     let mut cur = POINT::default();
     unsafe {
         let _ = GetCursorPos(&mut cur);
     }
-    let moving = ST.with(|s| {
-        let mut s = s.borrow_mut();
+    let Some(moving) = with_win(h, |s| {
         s.k = k;
         s.at = (x, y);
         // Mouse inside the strip, or inside the card while it is open.
@@ -327,7 +458,9 @@ fn tick(h: HWND) {
         }
         s.animating = moving && !full;
         s.animating
-    });
+    }) else {
+        return;
+    };
     if full {
         unsafe {
             let _ = ShowWindow(h, SW_HIDE);
@@ -350,7 +483,8 @@ fn tick(h: HWND) {
     }
 }
 
-/// True when the window in front covers its whole screen (and is not the desktop or taskbar).
+/// True when the window in front covers the whole screen that `tray` is on (and is not the
+/// desktop or a taskbar).
 fn fullscreen_in_front(tray: HWND) -> bool {
     let fg = unsafe { GetForegroundWindow() };
     if fg.is_invalid() || fg == tray {
@@ -362,11 +496,14 @@ fn fullscreen_in_front(tray: HWND) -> bool {
     if matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "NightstandTaskbarPlayer") {
         return false;
     }
+    let mon = unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) };
+    if mon != unsafe { MonitorFromWindow(tray, MONITOR_DEFAULTTONEAREST) } {
+        return false; // full screen on another screen
+    }
     let mut r = RECT::default();
     unsafe {
         let _ = GetWindowRect(fg, &mut r);
     }
-    let mon = unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) };
     let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     if !unsafe { GetMonitorInfoW(mon, &mut mi) }.as_bool() {
         return false;
@@ -384,23 +521,28 @@ fn hash_of(v: impl std::hash::Hash) -> u64 {
 }
 
 /// Keys for what the strip and the card show; each is drawn again only when its key changes.
-fn keys(k: f32, hover: bool, drag: Option<f32>, has_cover: bool) -> (u64, u64) {
-    let n = player().now.get();
+fn keys(k: f32, hover: bool, drag: Option<Drag>, has_cover: bool) -> (u64, u64) {
+    let p = player();
+    let n = p.now.get();
     let id = n.track.as_ref().map(|t| t.id());
     let liked = n.track.as_ref().is_some_and(|t| engine().liked.with(|l| l.contains(&t.id())));
     let theme = engine().theme.get();
     let kb = k.to_bits();
+    let seek = match drag {
+        Some(Drag::Seek(f)) => Some(f.to_bits()),
+        _ => None,
+    };
+    let vol = (p.volume() * 100.0).round() as i32;
     let strip = hash_of((&id, n.play_when_ready, liked, hover, &theme, kb, has_cover));
-    let card = hash_of((&id, n.play_when_ready, liked, n.repeat_one, n.position_ms / 500, n.duration_ms, drag.map(f32::to_bits), &theme, kb, has_cover));
+    let card = hash_of((&id, n.play_when_ready, liked, n.repeat_one, n.position_ms / 500, n.duration_ms, seek, vol, &theme, kb, has_cover));
     (strip, card)
 }
 
-fn paint(h: HWND) {
-    // The cover: read from disk when saved; if not, download it on another thread (never here:
-    // a slow download would freeze this window). cover_tries: 0 = not asked, 1 = downloading,
-    // 2 = can't be read (stop trying).
+/// The cover: read from disk when saved; if not, download it on another thread (never here: a
+/// slow download would freeze the players).
+fn load_cover() {
     let art = player().now.with(|n| n.track.as_ref().and_then(|t| t.art.clone()));
-    let need_cover = ST.with(|s| {
+    let need = SHARED.with(|s| {
         let mut s = s.borrow_mut();
         if art != s.cover_url {
             s.cover_url = art.clone();
@@ -409,78 +551,86 @@ fn paint(h: HWND) {
         }
         s.cover.is_none() && s.cover_tries < 2
     });
-    if need_cover {
-        if let Some(u) = &art {
-            let path = engine().store.cover_path(u);
-            if path.exists() {
-                let pix = std::fs::read(&path).ok().and_then(|b| super::skins::decode_pixmap(&b, 300));
-                ST.with(|s| {
-                    let mut s = s.borrow_mut();
-                    if pix.is_none() {
-                        s.cover_tries = 2;
-                    }
-                    s.cover = pix;
-                });
-            } else if ST.with(|s| s.borrow().cover_tries) == 0 {
-                ST.with(|s| s.borrow_mut().cover_tries = 1);
-                let u = u.clone();
-                std::thread::spawn(move || {
-                    let e = engine();
-                    let _ = e.store.cover(&e.http, Some(&u));
-                });
+    let Some(u) = art.filter(|_| need) else { return };
+    let path = engine().store.cover_path(&u);
+    if path.exists() {
+        let pix = std::fs::read(&path).ok().and_then(|b| super::skins::decode_pixmap(&b, 300));
+        SHARED.with(|s| {
+            let mut s = s.borrow_mut();
+            if pix.is_none() {
+                s.cover_tries = 2;
             }
+            s.cover = pix;
+        });
+    } else if SHARED.with(|s| s.borrow().cover_tries) == 0 {
+        SHARED.with(|s| s.borrow_mut().cover_tries = 1);
+        std::thread::spawn(move || {
+            let e = engine();
+            let _ = e.store.cover(&e.http, Some(&u));
+        });
+    }
+}
+
+fn paint(h: HWND) {
+    load_cover();
+    SHARED.with(|sh| {
+        let sh = sh.borrow();
+        with_win(h, |s| paint_win(h, s, &sh));
+    });
+}
+
+fn paint_win(h: HWND, s: &mut Win, sh: &Shared) {
+    let k = s.k;
+    let g = ease(s.grow);
+    let (sk, ck) = keys(k, s.hover, s.drag, sh.cover.is_some());
+    // Card height on screen now (pixels); 0 when closed.
+    let card_px = if s.grow > 0.0 { (CARD_H * g * k).round() as i32 } else { 0 };
+    let open = s.grow > 0.0;
+    if (sk, if open { ck } else { 0 }, card_px, s.at) == s.last_frame {
+        return; // nothing changed
+    }
+    let Some(fonts) = sh.fonts.as_ref() else { return };
+    let pal = look::named(&engine().theme.get());
+    // Draw the strip / card only when what they show changed.
+    if s.strip.as_ref().is_none_or(|(key, _)| *key != sk) {
+        if let Some(mut pix) = Pixmap::new((STRIP_W * k).ceil() as u32, (STRIP_H * k).ceil() as u32) {
+            let mut cx = Ctx { pix: &mut pix, t: Transform::from_scale(k, k), k, fonts, cover: sh.cover.as_ref(), pal, layer: sd::ALL };
+            draw_strip(&mut cx, 0.0, s.hover);
+            s.strip = Some((sk, pix));
         }
     }
-
-    ST.with(|s| {
-        let s = &mut *s.borrow_mut();
-        let k = s.k;
-        let g = ease(s.grow);
-        let (sk, ck) = keys(k, s.hover, s.drag, s.cover.is_some());
-        // Card height on screen now (pixels); 0 when closed.
-        let card_px = if s.grow > 0.0 { (CARD_H * g * k).round() as i32 } else { 0 };
-        let open = s.grow > 0.0;
-        if (sk, if open { ck } else { 0 }, card_px, s.at) == s.last_frame {
-            return; // nothing changed
+    if open && s.card.as_ref().is_none_or(|(key, _)| *key != ck) {
+        if let Some(mut pix) = Pixmap::new((CARD_W * k).ceil() as u32, (CARD_H * k).ceil() as u32) {
+            let mut cx = Ctx { pix: &mut pix, t: Transform::from_scale(k, k), k, fonts, cover: sh.cover.as_ref(), pal, layer: sd::ALL };
+            let seek = match s.drag {
+                Some(Drag::Seek(f)) => Some(f),
+                _ => None,
+            };
+            draw_card(&mut cx, 0.0, seek);
+            s.card = Some((ck, pix));
         }
-        let Some(fonts) = s.fonts.as_ref() else { return };
-        let pal = look::named(&engine().theme.get());
-        // Draw the strip / card only when what they show changed.
-        if s.strip.as_ref().is_none_or(|(key, _)| *key != sk) {
-            if let Some(mut pix) = Pixmap::new((STRIP_W * k).ceil() as u32, (STRIP_H * k).ceil() as u32) {
-                let mut cx = Ctx { pix: &mut pix, t: Transform::from_scale(k, k), k, fonts, cover: s.cover.as_ref(), pal, layer: sd::ALL };
-                draw_strip(&mut cx, 0.0, s.hover);
-                s.strip = Some((sk, pix));
-            }
+    }
+    let Some((_, strip)) = s.strip.as_ref() else { return };
+    // The window: the card (sliding up out of the gap) above the strip.
+    let gap_px = if open { (GAP * g * k).round() as i32 } else { 0 };
+    let (ww, wh) = if open { ((CARD_W * k).ceil() as i32, card_px + gap_px + strip.height() as i32) } else { (strip.width() as i32, strip.height() as i32) };
+    let (full_w, full_h) = ((CARD_W * k).ceil() as i32 + 2, ((CARD_H + GAP + STRIP_H) * k).ceil() as i32 + 2);
+    if s.surface.as_ref().is_none_or(|sf| sf.w != full_w || sf.h != full_h) {
+        s.surface = Surface::new(full_w, full_h);
+    }
+    let Some(sf) = s.surface.as_ref() else { return };
+    sf.clear(ww, wh);
+    if open && card_px > 0 {
+        if let Some((_, card)) = s.card.as_ref() {
+            // Only the card's lower card_px rows show (it rises from behind the strip).
+            let skip = card.height() as i32 - card_px;
+            sf.copy(card, skip.max(0), 0, card_px);
         }
-        if open && s.card.as_ref().is_none_or(|(key, _)| *key != ck) {
-            if let Some(mut pix) = Pixmap::new((CARD_W * k).ceil() as u32, (CARD_H * k).ceil() as u32) {
-                let mut cx = Ctx { pix: &mut pix, t: Transform::from_scale(k, k), k, fonts, cover: s.cover.as_ref(), pal, layer: sd::ALL };
-                draw_card(&mut cx, 0.0, s.drag);
-                s.card = Some((ck, pix));
-            }
-        }
-        let Some((_, strip)) = s.strip.as_ref() else { return };
-        // The window: the card (sliding up out of the gap) above the strip.
-        let gap_px = if open { (GAP * g * k).round() as i32 } else { 0 };
-        let (ww, wh) = if open { ((CARD_W * k).ceil() as i32, card_px + gap_px + strip.height() as i32) } else { (strip.width() as i32, strip.height() as i32) };
-        if s.surface.as_ref().is_none_or(|sf| sf.w < ww || sf.h < wh) {
-            s.surface = Surface::new((CARD_W * k).ceil() as i32 + 2, ((CARD_H + GAP + STRIP_H) * k).ceil() as i32 + 2);
-        }
-        let Some(sf) = s.surface.as_ref() else { return };
-        sf.clear(ww, wh);
-        if open && card_px > 0 {
-            if let Some((_, card)) = s.card.as_ref() {
-                // Only the card's lower card_px rows show (it rises from behind the strip).
-                let skip = card.height() as i32 - card_px;
-                sf.copy(card, skip.max(0), 0, card_px);
-            }
-        }
-        sf.copy(strip, 0, wh - strip.height() as i32, strip.height() as i32);
-        let (x, y) = (s.at.0, s.at.1 + strip.height() as i32 - wh);
-        present(h, sf, ww, wh, x, y);
-        s.last_frame = (sk, if open { ck } else { 0 }, card_px, s.at);
-    });
+    }
+    sf.copy(strip, 0, wh - strip.height() as i32, strip.height() as i32);
+    let (x, y) = (s.at.0, s.at.1 + strip.height() as i32 - wh);
+    present(h, sf, ww, wh, x, y);
+    s.last_frame = (sk, if open { ck } else { 0 }, card_px, s.at);
 }
 
 impl Surface {
@@ -574,14 +724,19 @@ fn draw_strip(cx: &mut Ctx, y: f32, hover: bool) {
 
 // Card layout (logical, card top = 0).
 const COVER: (f32, f32, f32) = (14.0, 14.0, 72.0);
+/// Left, middle line, width.
 const SLIDER: (f32, f32, f32) = (16.0, 112.0, CARD_W - 32.0);
+/// The small volume slider under the artists (a speaker sign at its left).
+const VOLUME: (f32, f32, f32) = (122.0, 76.0, CARD_W - 122.0 - 18.0);
+const SPEAKER_X: f32 = 100.0;
 const ROW_Y: f32 = 160.0;
 const BTN_X: [f32; 5] = [44.0, 97.0, 150.0, 203.0, 256.0]; // repeat, previous, play, next, like
 
-/// The open card: cover, name, artists, time slider and the buttons.
-fn draw_card(cx: &mut Ctx, top: f32, drag: Option<f32>) {
+/// The open card: cover, name, artists, volume, time slider and the buttons.
+fn draw_card(cx: &mut Ctx, top: f32, seek: Option<f32>) {
     let pal = cx.pal;
-    let n = player().now.get();
+    let p = player();
+    let n = p.now.get();
     sd::fill_round(cx, 0.0, top, CARD_W, CARD_H, 12.0, &super::clockdraw::solid(col(pal.surface, 0xFF)));
     sd::stroke_round(cx, 0.5, top + 0.5, CARD_W - 1.0, CARD_H - 1.0, 12.0, col(pal.text, 0x22), 1.0);
     let (cx0, cy0, cs) = COVER;
@@ -590,17 +745,25 @@ fn draw_card(cx: &mut Ctx, top: f32, drag: Option<f32>) {
     let tw = CARD_W - tx - 14.0;
     let (title, artist) = n.track.as_ref().map(|t| (t.title.clone(), t.artist.clone())).unwrap_or_else(|| ("Nothing playing".into(), "Press play for your liked songs".into()));
     let tt = sd::txt(cx, &title, 15.0, Weight::Semi, tw);
-    sd::put(cx, &tt, tx, top + 26.0, c(pal.text));
+    sd::put(cx, &tt, tx, top + 20.0, c(pal.text));
     let at = sd::txt(cx, &artist, 12.0, Weight::Normal, tw);
-    sd::put(cx, &at, tx, top + 50.0, c(pal.muted));
+    sd::put(cx, &at, tx, top + 42.0, c(pal.muted));
+
+    // Volume.
+    let vol = p.volume() as f32;
+    let (vx, vy, vw) = VOLUME;
+    speaker_glyph(cx, SPEAKER_X, top + vy, c(pal.muted), vol);
+    sd::fill_round(cx, vx, top + vy - 1.5, vw, 3.0, 1.5, &super::clockdraw::solid(col(pal.text, 0x30)));
+    sd::fill_round(cx, vx, top + vy - 1.5, vw * vol, 3.0, 1.5, &super::clockdraw::solid(c(pal.text)));
+    super::clockdraw::dot(cx.pix, vx + vw * vol, top + vy, 5.0, c(pal.text), cx.t);
 
     // Time slider.
     let (sx, sy, sw) = SLIDER;
-    let f = drag.unwrap_or_else(|| if n.duration_ms > 0 { (n.position_ms as f32 / n.duration_ms as f32).clamp(0.0, 1.0) } else { 0.0 });
+    let f = seek.unwrap_or_else(|| if n.duration_ms > 0 { (n.position_ms as f32 / n.duration_ms as f32).clamp(0.0, 1.0) } else { 0.0 });
     sd::fill_round(cx, sx, top + sy - 2.0, sw, 4.0, 2.0, &super::clockdraw::solid(col(pal.text, 0x30)));
     sd::fill_round(cx, sx, top + sy - 2.0, sw * f, 4.0, 2.0, &super::clockdraw::solid(c(pal.accent)));
     super::clockdraw::dot(cx.pix, sx + sw * f, top + sy, 6.0, c(pal.accent), cx.t);
-    let pos = if drag.is_some() { (f * n.duration_ms as f32) as i64 } else { n.position_ms };
+    let pos = if seek.is_some() { (f * n.duration_ms as f32) as i64 } else { n.position_ms };
     let a = sd::txt(cx, &sd::mmss(pos), 11.0, Weight::Normal, 0.0);
     sd::put(cx, &a, sx, top + sy + 8.0, c(pal.muted));
     let b = sd::txt(cx, &if n.duration_ms > 0 { sd::mmss(n.duration_ms) } else { "--:--".into() }, 11.0, Weight::Normal, 0.0);
@@ -619,6 +782,32 @@ fn draw_card(cx: &mut Ctx, top: f32, drag: Option<f32>) {
     } else {
         sd::heart(cx, BTN_X[4] - 9.0, y - 8.5, 18.0, c(pal.muted));
         sd::heart(cx, BTN_X[4] - 7.0, y - 6.5, 14.0, col(pal.surface, 0xFF));
+    }
+}
+
+/// A small speaker (x = its left, y = its middle) with one or two sound waves (none when muted).
+fn speaker_glyph(cx: &mut Ctx, x: f32, y: f32, color: tiny_skia::Color, vol: f32) {
+    let mut pb = tiny_skia::PathBuilder::new();
+    pb.move_to(x, y - 2.5);
+    pb.line_to(x + 3.5, y - 2.5);
+    pb.line_to(x + 7.5, y - 6.0);
+    pb.line_to(x + 7.5, y + 6.0);
+    pb.line_to(x + 3.5, y + 2.5);
+    pb.line_to(x, y + 2.5);
+    pb.close();
+    if let Some(p) = pb.finish() {
+        super::clockdraw::fill(cx.pix, &p, &super::clockdraw::solid(color), cx.t);
+    }
+    let waves = if vol <= 0.0 { 0 } else if vol < 0.5 { 1 } else { 2 };
+    for i in 0..waves {
+        let r = 3.5 + i as f32 * 3.0;
+        let mut pb = tiny_skia::PathBuilder::new();
+        pb.move_to(x + 8.5, y - r);
+        pb.quad_to(x + 8.5 + r * 1.1, y, x + 8.5, y + r);
+        if let Some(p) = pb.finish() {
+            let st = tiny_skia::Stroke { width: 1.4, line_cap: tiny_skia::LineCap::Round, ..Default::default() };
+            cx.pix.stroke_path(&p, &super::clockdraw::solid(color), &st, cx.t, None);
+        }
     }
 }
 
@@ -655,11 +844,12 @@ fn present(h: HWND, sf: &Surface, w: i32, hh: i32, x: i32, y: i32) {
 
 /// x, y in logical pixels from the window's top-left.
 fn click(h: HWND, x: f32, y: f32) {
-    let (grow, wh) = ST.with(|s| {
-        let s = s.borrow();
+    let Some((grow, wh)) = with_win(h, |s| {
         let g = ease(s.grow);
         (s.grow, if s.grow > 0.0 { CARD_H * g + GAP * g + STRIP_H } else { STRIP_H })
-    });
+    }) else {
+        return;
+    };
     let strip_y = wh - STRIP_H;
     if y >= strip_y {
         // The strip opens the app.
@@ -670,10 +860,20 @@ fn click(h: HWND, x: f32, y: f32) {
         return;
     }
     let p = player();
-    // Slider (a tall band so it is easy to hit).
+    // Volume and time sliders (tall bands so they are easy to hit).
+    let (vx, vy, vw) = VOLUME;
+    if (y - vy).abs() <= 9.0 && x >= vx - 8.0 && x <= vx + vw + 8.0 {
+        with_win(h, |s| s.drag = Some(Drag::Volume));
+        set_volume(slider_frac(VOLUME, x));
+        unsafe {
+            SetCapture(h);
+        }
+        paint(h);
+        return;
+    }
     let (sx, sy, sw) = SLIDER;
     if (y - sy).abs() <= 10.0 && x >= sx - 6.0 && x <= sx + sw + 6.0 {
-        ST.with(|s| s.borrow_mut().drag = Some(((x - sx) / sw).clamp(0.0, 1.0)));
+        with_win(h, |s| s.drag = Some(Drag::Seek(slider_frac(SLIDER, x))));
         unsafe {
             SetCapture(h);
         }
@@ -710,8 +910,8 @@ fn click(h: HWND, x: f32, y: f32) {
     }
 }
 
-/// Where along the slider x is (0..1).
-fn slider_frac(x: f32, _y: f32) -> f32 {
-    let (sx, _, sw) = SLIDER;
+/// Where along a slider (left, middle, width) x is (0..1).
+fn slider_frac(slider: (f32, f32, f32), x: f32) -> f32 {
+    let (sx, _, sw) = slider;
     ((x - sx) / sw).clamp(0.0, 1.0)
 }

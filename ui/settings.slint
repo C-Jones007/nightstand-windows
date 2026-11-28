@@ -474,7 +474,7 @@ export component SettingsPage inherits Rectangle {
                 }
                 ToggleRow {
                     label: "Player on the taskbar";
-                    info: "Shows the song in the bottom-left corner of the taskbar, where Windows' weather widget sits: the cover, the name, playing or paused, and a heart when liked. Point at it to open a player with the time, previous / play / next, like and repeat.";
+                    info: "Shows the song on every screen's taskbar, where Windows' weather widget sits: the cover, the name, playing or paused, and a heart when liked. Point at it to open a player with the volume, the time, previous / play / next, like and repeat.";
                     on: SettingsState.taskbar-player;
                     toggled(v) => { SettingsState.set-taskbar-player(v); }
                 }

@@ -119,6 +119,17 @@ pub fn run(start: String) -> Result<(), slint::PlatformError> {
     night(&ui);
     watch(&ui);
     ui.set_volume(player().volume() as f32);
+    // The volume can also change from the taskbar player (slider or wheel): keep the bar in step.
+    let volume_follow = slint::Timer::default();
+    let w = ui.as_weak();
+    volume_follow.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(250), move || {
+        let Some(ui) = w.upgrade() else { return };
+        let v = player().volume() as f32;
+        if (ui.get_volume() - v).abs() > 0.004 {
+            ui.set_volume(v);
+            ui.set_muted(v <= 0.001);
+        }
+    });
     // Commands from later starts (--play, --skin:AMP …).
     let w = ui.as_weak();
     crate::core::commands::listen(move |cmd| {
