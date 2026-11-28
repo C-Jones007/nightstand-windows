@@ -43,6 +43,10 @@ fn main() -> Result<(), slint::PlatformError> {
     audio::smtc::start();
     core::offline::start();
     core::widget::start();
+    // Look for a newer version at start (at most every 12 hours; only the installed app).
+    if core::widget::packaged() {
+        core::updates::updates().check_on_start();
+    }
     std::thread::spawn(|| {
         let e = core::engine::engine();
         core::extras::extras().refresh_all(&e.http);
