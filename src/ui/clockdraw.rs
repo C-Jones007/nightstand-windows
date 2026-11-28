@@ -654,11 +654,6 @@ pub fn draw_scene(pix: &mut Pixmap, scene: Scene, p: &Palette, use_rail: bool) {
             }
             dot(pix, sx, sy, m * 0.11, c(0xFFFFC98A), id);
             rect(pix, 0.0, horizon, w, h * 0.82 - horizon, &shader_paint(vgrad(horizon, h * 0.82, &[(0.0, 0xFF2A5A73), (1.0, 0xFF173A50)])), id);
-            for i in 0..6 {
-                let y = horizon + (h * 0.82 - horizon) * (i as f32 + 0.6) / 6.0;
-                let half = m * (0.10 - i as f32 * 0.012);
-                line(pix, sx - half, y, sx + half, y, m * 0.008, c(0x66FFC98A), false, id);
-            }
             let mut pb = PathBuilder::new();
             pb.move_to(0.0, h * 0.84);
             pb.quad_to(w * 0.3, h * 0.79, w * 0.6, h * 0.83);
@@ -673,12 +668,6 @@ pub fn draw_scene(pix: &mut Pixmap, scene: Scene, p: &Palette, use_rail: bool) {
         Scene::Night => {
             let sky = || shader_paint(vgrad(0.0, h, &[(0.0, 0xFF050816), (0.5, 0xFF0D1433), (1.0, 0xFF1C2656)]));
             rect(pix, 0.0, 0.0, w, h, &sky(), id);
-            let mut r = fastrand::Rng::with_seed(7);
-            for _ in 0..110 {
-                let (x, y) = (r.f32() * w, r.f32() * h * 0.9);
-                let a = ((0.2 + r.f32() * 0.65) * 255.0) as u8;
-                dot(pix, x, y, m * (0.0015 + r.f32() * 0.0035), Color::from_rgba8(255, 255, 255, a), id);
-            }
             let mr = m * if w > h * 2.0 { 0.13 } else { 0.045 };
             if let Some(g) = circle(moon.0, moon.1, mr * 3.5) {
                 fill(pix, &g, &shader_paint(glow(moon.0, moon.1, mr * 3.5, &[(0.0, 0x33C9D6FF), (1.0, 0x00C9D6FF)])), id);
@@ -692,13 +681,6 @@ pub fn draw_scene(pix: &mut Pixmap, scene: Scene, p: &Palette, use_rail: bool) {
         Scene::Campfire => {
             let (fx, fy) = (w * 0.5, h * 1.02);
             rect(pix, 0.0, 0.0, w, h, &shader_paint(glow(fx, fy, w.max(h) * 0.8, &[(0.0, 0x99FF7A1A), (0.35, 0x55B33A0A), (0.75, 0x1A5A1A05), (1.0, 0x00000000)])), id);
-            let mut r = fastrand::Rng::with_seed(3);
-            for _ in 0..55 {
-                let (x, y) = (w * (0.15 + r.f32() * 0.7), h * (0.25 + r.f32() * 0.75));
-                let warm = if r.bool() { 0xFFFFB347 } else { 0xFFFF6A1A };
-                let a = ((0.25 + r.f32() * 0.6) * 255.0) as u8;
-                dot(pix, x, y, m * (0.002 + r.f32() * 0.004), ca(warm, a), id);
-            }
             let ly = h * 0.985;
             line(pix, w * 0.38, ly, w * 0.62, ly - m * 0.05, m * 0.035, c(0xFF2A160C), false, id);
             line(pix, w * 0.62, ly, w * 0.38, ly - m * 0.05, m * 0.035, c(0xFF331B0E), false, id);
@@ -738,11 +720,168 @@ pub fn draw_scene(pix: &mut Pixmap, scene: Scene, p: &Palette, use_rail: bool) {
     }
 }
 
+/// Does this picture have moving parts (drawn by `draw_scene_anim` every frame)?
+pub fn scene_moves(scene: Scene) -> bool {
+    scene != Scene::None
+}
+
+/// A repeating 0..1 value from a seed and a time (for particles that loop).
+fn cycle(seed: f32, t: f32, speed: f32) -> f32 {
+    (seed + t * speed).rem_euclid(1.0)
+}
+
+/// The moving parts of a picture at time `t` (seconds), drawn over `draw_scene`'s still parts:
+/// light on the water, twinkling and shooting stars, flames and rising embers, mist and fireflies.
+pub fn draw_scene_anim(pix: &mut Pixmap, scene: Scene, t: f32) {
+    let (w, h) = (pix.width() as f32, pix.height() as f32);
+    let id = Transform::identity();
+    let m = w.min(h);
+    let moon = if w > h * 2.0 { (w * 0.64, h * 0.32) } else { (w * 0.9, h * 0.09) };
+    match scene {
+        Scene::None => {}
+        Scene::Beach => {
+            let horizon = h * 0.62;
+            let sx = w * 0.72;
+            let sea = h * 0.82 - horizon;
+            // The sun's path on the water: rippling lines.
+            for i in 0..6 {
+                let fi = i as f32;
+                let y = horizon + sea * (fi + 0.6) / 6.0 + (t * 1.1 + fi).sin() * m * 0.002;
+                let half = m * (0.10 - fi * 0.012) * (1.0 + 0.18 * (t * 1.4 + fi * 1.7).sin());
+                let dx = (t * 0.7 + fi * 2.1).sin() * m * 0.012;
+                let a = (85.0 + 34.0 * (t * 2.0 + fi).sin()) as u8;
+                line(pix, sx - half + dx, y, sx + half + dx, y, m * 0.008, ca(0xFFFFC98A, a), false, id);
+            }
+            // Glints drifting across the sea.
+            let mut r = fastrand::Rng::with_seed(21);
+            for _ in 0..26 {
+                let (sx0, sy, sp, ph) = (r.f32(), r.f32(), 0.01 + r.f32() * 0.02, r.f32() * 6.28);
+                let x = cycle(sx0, t, sp) * w;
+                let y = horizon + sea * (0.08 + sy * 0.9);
+                let a = ((t * (1.5 + sp * 40.0) + ph).sin() * 0.5 + 0.5).powi(3);
+                let len = m * (0.006 + sy * 0.012);
+                line(pix, x - len, y, x + len, y, m * 0.003, ca(0xFFFFE2B8, (a * 170.0) as u8), false, id);
+            }
+        }
+        Scene::Night => {
+            let mr = m * if w > h * 2.0 { 0.13 } else { 0.045 };
+            let mut r = fastrand::Rng::with_seed(7);
+            for _ in 0..110 {
+                let (x, y) = (r.f32() * w, r.f32() * h * 0.9);
+                let base = 0.2 + r.f32() * 0.65;
+                let size = m * (0.0015 + r.f32() * 0.0035);
+                let (sp, ph) = (0.6 + r.f32() * 2.2, r.f32() * 6.28);
+                if (x - moon.0).hypot(y - moon.1) < mr * 1.3 {
+                    continue;
+                }
+                let a = base * (0.55 + 0.45 * (t * sp + ph).sin());
+                dot(pix, x, y, size, Color::from_rgba8(255, 255, 255, (a * 255.0) as u8), id);
+            }
+            // Now and then a shooting star (one every 9 s, 0.9 s long).
+            let n = (t / 9.0).floor();
+            let k = (t - n * 9.0) / 0.9;
+            if k < 1.0 {
+                let mut r = fastrand::Rng::with_seed(100 + n as u64);
+                let (x0, y0) = (w * (0.1 + r.f32() * 0.5), h * (0.05 + r.f32() * 0.3));
+                let (dx, dy) = (m * 0.5, m * 0.22);
+                let head = (x0 + dx * k, y0 + dy * k);
+                let tail = (head.0 - dx * 0.25, head.1 - dy * 0.25);
+                let a = ((1.0 - k) * (k * 5.0).min(1.0) * 230.0) as u8;
+                let shader = LinearGradient::new(
+                    Point::from_xy(tail.0, tail.1),
+                    Point::from_xy(head.0, head.1),
+                    vec![GradientStop::new(0.0, ca(0xFFFFFFFF, 0)), GradientStop::new(1.0, ca(0xFFFFFFFF, a))],
+                    SpreadMode::Pad,
+                    Transform::identity(),
+                )
+                .unwrap_or(Shader::SolidColor(ca(0xFFFFFFFF, a)));
+                let mut pb = PathBuilder::new();
+                pb.move_to(tail.0, tail.1);
+                pb.line_to(head.0, head.1);
+                if let Some(path) = pb.finish() {
+                    let st = Stroke { width: (m * 0.004).max(1.0), line_cap: LineCap::Round, ..Default::default() };
+                    pix.stroke_path(&path, &shader_paint(shader), &st, id, None);
+                }
+            }
+        }
+        Scene::Campfire => {
+            let (fx, fy) = (w * 0.5, h * 1.02);
+            // The fire's light flickers.
+            let flick = (0.5 + 0.25 * (t * 7.3).sin() + 0.15 * (t * 13.1 + 1.0).sin() + 0.1 * (t * 3.1).sin()).max(0.0);
+            let a = (48.0 * flick) as u32;
+            let gr = w.max(h) * 0.6;
+            if let Some(g) = circle(fx, fy, gr) {
+                fill(pix, &g, &shader_paint(glow(fx, fy, gr, &[(0.0, (a << 24) | 0xFF8A2A), (1.0, 0x00FF8A2A)])), id);
+            }
+            // Flames over the logs.
+            let ly = h * 0.985;
+            for i in 0..5 {
+                let fi = i as f32;
+                let x = fx + (fi - 2.0) * (w * 0.035).min(m * 0.05) + (t * 3.0 + fi).sin() * m * 0.006;
+                let fh = m * (0.07 + 0.03 * (t * (5.0 + fi) + fi * 2.0).sin() + if i == 2 { 0.04 } else { 0.0 });
+                let fw = (w * 0.03).min(m * 0.045).max(m * 0.028);
+                let lean = (t * 2.3 + fi * 1.3).sin() * m * 0.012;
+                let mut pb = PathBuilder::new();
+                pb.move_to(x - fw, ly);
+                pb.quad_to(x - fw * 0.9, ly - fh * 0.55, x + lean, ly - fh);
+                pb.quad_to(x + fw * 0.9, ly - fh * 0.55, x + fw, ly);
+                pb.close();
+                if let Some(path) = pb.finish() {
+                    let g = vgrad(ly - fh, ly, &[(0.0, 0x00FFD27A), (0.35, 0xCCFFB347), (1.0, 0xFFFF5A12)]);
+                    fill(pix, &path, &shader_paint(g), id);
+                }
+            }
+            // The logs again, in front of the flames.
+            line(pix, w * 0.38, ly, w * 0.62, ly - m * 0.05, m * 0.035, c(0xFF2A160C), false, id);
+            line(pix, w * 0.62, ly, w * 0.38, ly - m * 0.05, m * 0.035, c(0xFF331B0E), false, id);
+            // Embers rising and fading.
+            let mut r = fastrand::Rng::with_seed(3);
+            for _ in 0..55 {
+                let (x0, y0, sp, ph) = (r.f32(), r.f32(), 0.04 + r.f32() * 0.08, r.f32() * 6.28);
+                let warm = if r.bool() { 0xFFFFB347 } else { 0xFFFF6A1A };
+                let size = m * (0.002 + r.f32() * 0.004);
+                let k = cycle(y0, t, sp);
+                let x = w * (0.35 + x0 * 0.3) + (k * 6.0 + ph + t).sin() * m * 0.04 * k + (x0 - 0.5) * w * 0.4 * k;
+                let y = h * (1.0 - k * 0.8);
+                let a = ((1.0 - k) * (k * 8.0).min(1.0) * (0.6 + 0.4 * (t * 9.0 + ph).sin()) * 230.0) as u8;
+                dot(pix, x, y, size, ca(warm, a), id);
+            }
+        }
+        Scene::Forest => {
+            // Mist drifting between the trees: soft wide ellipses (circles squashed to a quarter).
+            let sq = Transform::from_scale(1.0, 0.25);
+            for i in 0..3 {
+                let fi = i as f32;
+                let x = (cycle(fi / 3.0, t, 0.012) * 1.6 - 0.3) * w;
+                let y = h * (0.78 + fi * 0.05) / 0.25;
+                let rr = w * 0.35;
+                if let Some(g) = circle(x, y, rr) {
+                    fill(pix, &g, &shader_paint(glow(x, y, rr, &[(0.0, 0x1EBFD8C8), (1.0, 0x00BFD8C8)])), sq);
+                }
+            }
+            // Fireflies wandering and blinking.
+            let mut r = fastrand::Rng::with_seed(17);
+            for _ in 0..22 {
+                let (x0, y0, sp, ph) = (r.f32(), r.f32(), 0.2 + r.f32() * 0.4, r.f32() * 6.28);
+                let x = w * x0 + (t * sp + ph).sin() * m * 0.05 + (t * sp * 0.37 + ph * 2.0).cos() * m * 0.03;
+                let y = h * (0.55 + y0 * 0.4) + (t * sp * 0.8 + ph * 1.5).cos() * m * 0.03;
+                let blink = ((t * (0.5 + sp) + ph).sin() * 0.5 + 0.5).powi(2);
+                let gr = m * 0.012;
+                if let Some(g) = circle(x, y, gr) {
+                    fill(pix, &g, &shader_paint(glow(x, y, gr, &[(0.0, (((blink * 150.0) as u32) << 24) | 0xD8FF8A), (1.0, 0x00D8FF8A)])), id);
+                }
+                dot(pix, x, y, m * 0.0025, ca(0xFFF2FFC8, (blink * 255.0) as u8), id);
+            }
+        }
+    }
+}
+
 /// A small round swatch of a scene or theme (for menus).
 pub fn swatch(scene: Scene, p: &Palette, size: u32) -> Option<Pixmap> {
     let mut pix = Pixmap::new(size, size)?;
     let mut inner = Pixmap::new(size, size)?;
     draw_scene(&mut inner, scene, p, false);
+    draw_scene_anim(&mut inner, scene, 0.0);
     let s = size as f32;
     if scene == Scene::None {
         dot(&mut inner, s / 2.0, s / 2.0, s * 0.32, c(p.surface), Transform::identity());

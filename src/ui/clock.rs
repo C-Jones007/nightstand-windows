@@ -5,7 +5,7 @@ use super::clockdraw::{self as cd, FaceArgs, Fonts, FlipState, Scene};
 use super::look;
 use crate::audio::player::player;
 use crate::core::engine::engine;
-use crate::{AppWindow, ClockState, FaceChip, InkDot, SceneRow};
+use crate::{AppWindow, ClockState, FaceChip, InkDot, PartyState, SceneRow};
 use chrono::Local;
 use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel, Weak};
 use std::cell::RefCell;
@@ -23,6 +23,12 @@ struct St {
     /// What each canvas shows now (redraw when this changes).
     keys: [String; 5],
     moving: [bool; 4],
+    /// The still parts of the strip and big pictures (the moving parts go on a copy each frame).
+    scene_base: [Option<Pixmap>; 2],
+    /// When the pictures started moving (their clock).
+    started: Option<Instant>,
+    /// When the big picture last moved.
+    anim_at: Option<Instant>,
     flip: [FlipState; 2],
     changed_at: Option<Instant>,
     slide_dir: f32,
@@ -53,7 +59,10 @@ pub fn wire(ui: &AppWindow) {
     let weak = ui.as_weak();
     cs.on_resized(move |which, w, h| {
         let Some(ui) = weak.upgrade() else { return };
-        let k = ui.window().scale_factor();
+        // The clocks are drawn at more pixels than the screen shows (2× for the strip, 1.5× for
+        // the big ones) and scaled down smoothly, so their edges look clean, not stepped. The
+        // soft, moving pictures behind them are drawn at 0.75× to keep the animation light.
+        let k = ui.window().scale_factor() * [0.75, 2.0, 0.75, 1.5, 1.5][which.clamp(0, 4) as usize];
         let size = ((w * k).round().max(0.0) as u32, (h * k).round().max(0.0) as u32);
         ST.with(|s| s.borrow_mut().sizes[which.clamp(0, 4) as usize] = size);
     });
@@ -264,6 +273,7 @@ fn tick(weak: &Weak<AppWindow>) {
     let ink = e.clock_color.get();
     let big_on = ST.with(|s| s.borrow().big_on);
     let strip_on = ui.get_page() == 0 && !big_on;
+    let party_on = ui.global::<PartyState>().get_mode() != 0;
 
     // Texts (cheap; Slint skips unchanged values).
     cs.set_weekday(now.format("%A").to_string().to_uppercase().into());
@@ -292,24 +302,46 @@ fn tick(weak: &Weak<AppWindow>) {
         let slide_dir = s.slide_dir;
         let sec_key = format!("{}|{}|{}|{}|{}|{}", now.timestamp(), face, ink, pal.name, use_24h, scene as u8);
 
+        let anim_t = s.started.get_or_insert_with(Instant::now).elapsed().as_secs_f32() % 3600.0;
         for (which, on, centered) in [(0usize, strip_on, false), (2, big_on, true)] {
             if !on {
                 continue;
             }
-            // The picture.
+            // The picture: its still parts are drawn once, its moving parts every frame on top
+            // (not while party mode covers the big one).
             let (w, h) = s.sizes[which];
             let key = format!("{w}x{h}|{}|{:?}", pal.name, scene);
+            let bi = which / 2;
+            let mut fresh = false;
             if w > 0 && h > 0 && s.keys[which] != key {
                 if let Some(mut pix) = Pixmap::new(w, h) {
                     cd::draw_scene(&mut pix, scene, &pal, which == 0);
-                    let img = to_image(&pix);
+                    s.scene_base[bi] = Some(pix);
+                    fresh = true;
+                }
+                s.keys[which] = key;
+            }
+            // The big one moves at 15 frames a second (it is slow, soft motion) to keep the CPU low.
+            let due = which == 0 || s.anim_at.map_or(true, |a| a.elapsed() >= Duration::from_millis(66));
+            let animate = cd::scene_moves(scene) && !(which == 2 && party_on) && due;
+            if animate && which == 2 {
+                s.anim_at = Some(Instant::now());
+            }
+            if fresh || animate {
+                if let Some(base) = s.scene_base[bi].as_ref() {
+                    let img = if animate {
+                        let mut pix = base.clone();
+                        cd::draw_scene_anim(&mut pix, scene, anim_t);
+                        to_image(&pix)
+                    } else {
+                        to_image(base)
+                    };
                     if which == 0 {
                         cs.set_strip_scene(img);
                     } else {
                         cs.set_big_scene(img);
                     }
                 }
-                s.keys[which] = key;
             }
             // The clock.
             let fi = which + 1;

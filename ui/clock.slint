@@ -62,6 +62,7 @@ export component Canvas inherits Rectangle {
         width: parent.width;
         height: parent.height;
         image-fit: fill;
+        image-rendering: smooth;
     }
     init => { ClockState.resized(which, self.width, self.height); }
     changed width => { ClockState.resized(which, self.width, self.height); }
@@ -101,12 +102,7 @@ export component ClockStrip inherits Rectangle {
                 vertical-alignment: center;
                 horizontal-stretch: 1;
             }
-            RoundButton {
-                icon: Icons.full-screen;
-                size: 38px;
-                fg: ClockState.muted;
-                clicked => { full-screen(); }
-            }
+            // (Full screen is the Clock button in the side bar.)
             RoundButton {
                 icon: Icons.palette;
                 size: 38px;

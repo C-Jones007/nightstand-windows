@@ -27,7 +27,12 @@ struct St {
     levels: [f32; BANDS],
     peaks: [f32; BANDS],
     spin: f32,
+    /// The tone arm angle (degrees), its speed, and the platter speed (degrees a second).
     arm: f32,
+    arm_vel: f32,
+    spin_speed: f32,
+    /// The turntable is still moving (keep drawing).
+    moving: bool,
     cover_url: Option<String>,
     cover: Option<Pixmap>,
     cover_checked: Option<Instant>,
@@ -91,7 +96,7 @@ fn make_extra(id: &str) -> Option<Extra> {
 
 thread_local! {
     static PERF: RefCell<(u32, f64)> = const { RefCell::new((0, 0.0)) };
-    static ST: RefCell<St> = RefCell::new(St { arm: -1.0, ..Default::default() });
+    static ST: RefCell<St> = RefCell::new(St { arm: f32::NAN, ..Default::default() });
     static TIMER: Timer = Timer::default();
 }
 
@@ -297,20 +302,27 @@ fn tick(weak: &Weak<AppWindow>) {
             }
         }
         if k == "VINYL" {
-            if n.is_playing {
-                s.spin = (s.spin + 200.0 * 0.033) % 360.0;
-            }
-            let target = if n.track.is_none() || (!n.play_when_ready && n.position_ms == 0) {
-                -1.0
-            } else if n.duration_ms > 0 {
-                (n.position_ms as f32 / n.duration_ms as f32).clamp(0.0, 1.0)
+            // The platter speeds up and slows down smoothly.
+            let want = if n.is_playing { 200.0 } else { 0.0 };
+            s.spin_speed += (want - s.spin_speed) * (dt as f32 * 3.0).min(1.0);
+            s.spin = (s.spin + s.spin_speed * dt as f32) % 360.0;
+            // Like a real record: the needle starts at the outer groove and moves in with the
+            // song, reaching the cover's edge at the end. Paused or stopped, the arm rests off the
+            // record. A critically damped spring makes every move smooth (skips, seeks, pause).
+            let target = if n.track.is_some() && n.play_when_ready {
+                let f = if n.duration_ms > 0 { (n.position_ms as f32 / n.duration_ms as f32).clamp(0.0, 1.0) } else { 0.0 };
+                sd::vinyl_arm_angle(sd::VINYL_OUTER - (sd::VINYL_OUTER - sd::VINYL_LABEL_EDGE) * f)
             } else {
-                0.0
+                sd::VINYL_ARM_REST
             };
-            if s.arm < 0.0 && target >= 0.0 {
-                s.arm = -0.15;
+            if s.arm.is_nan() {
+                s.arm = sd::VINYL_ARM_REST;
             }
-            s.arm += (target - s.arm) * 0.12;
+            let (om, dtf) = (4.0f32, dt as f32);
+            let acc = om * om * (target - s.arm) - 2.0 * om * s.arm_vel;
+            s.arm_vel += acc * dtf;
+            s.arm += s.arm_vel * dtf;
+            s.moving = s.arm_vel.abs() > 0.02 || (target - s.arm).abs() > 0.05 || s.spin_speed > 0.5;
         }
         // A redeemed skin's look.
         if let Some(id) = k.strip_prefix("x:") {
@@ -367,7 +379,7 @@ fn tick(weak: &Weak<AppWindow>) {
         }
         let liked = n.track.as_ref().is_some_and(|t| e.liked.with(|l| l.contains(&t.id())));
         let key = format!("{k}|{pw}x{ph}|{:?}|{}|{}|{}|{}|{}", n.track.as_ref().map(|t| t.id()), n.position_ms / 1000, n.play_when_ready, n.is_playing, liked, n.index);
-        let busy = (n.is_playing && animated) || s.settle_until.is_some_and(|u| now < u);
+        let busy = (n.is_playing && animated) || (k == "VINYL" && s.moving) || s.settle_until.is_some_and(|u| now < u);
         if !busy && key == s.key {
             return;
         }

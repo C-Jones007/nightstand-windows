@@ -441,6 +441,31 @@ pub fn wheel(cx: &mut Ctx, w: f32, h: f32, s: &Song) -> Hits {
 
 // ---- Turntable --------------------------------------------------------------------------------
 
+// The tone arm, in record radii from the record's centre: where it turns and how long it is.
+const ARM_PIVOT: (f32, f32) = (1.28, -0.82);
+const ARM_LEN: f32 = 1.32;
+/// The arm's angle (degrees past straight down) when it rests off the record.
+pub const VINYL_ARM_REST: f32 = 8.0;
+/// Where the needle starts (the outer groove) and stops (just outside the cover, which is 0.38 r).
+pub const VINYL_OUTER: f32 = 0.96;
+pub const VINYL_LABEL_EDGE: f32 = 0.41;
+
+/// The arm angle that puts the needle `dist` record radii from the record's centre.
+pub fn vinyl_arm_angle(dist: f32) -> f32 {
+    // |pivot + len·u − centre| = dist  →  D·u = (dist² − |D|² − len²) / (2·len), with D = pivot.
+    let (dx, dy) = ARM_PIVOT;
+    let dl = (dx * dx + dy * dy).sqrt();
+    let k = (dist * dist - dl * dl - ARM_LEN * ARM_LEN) / (2.0 * ARM_LEN);
+    let off = (k / dl).clamp(-1.0, 1.0).acos().to_degrees();
+    let phi = dy.atan2(dx).to_degrees();
+    // u is at (90 + angle) degrees; take the answer that swings in from the resting side.
+    [phi + off, phi - off, phi + off + 360.0, phi - off + 360.0]
+        .into_iter()
+        .map(|a| a - 90.0)
+        .min_by(|a, b| (a - 30.0).abs().total_cmp(&(b - 30.0).abs()))
+        .unwrap_or(VINYL_ARM_REST)
+}
+
 pub fn vinyl(cx: &mut Ctx, w: f32, h: f32, s: &Song, spin: f32, arm: f32) -> Hits {
     let (x0, y0, pw, ph) = (16.0, 16.0, w - 32.0, h - 32.0);
     let r = (ph * 0.4).min(pw * 0.24);
@@ -492,11 +517,10 @@ pub fn vinyl(cx: &mut Ctx, w: f32, h: f32, s: &Song, spin: f32, arm: f32) -> Hit
     if cx.top() {
         dot(cx.pix, px, py, r * 0.03, c(0xFFD0D0D6), cx.t);
     }
-    // Tonearm: rests off the record, moves in as the song plays.
-    let (vx, vy) = (px + r * 1.28, py - r * 0.82);
-    let (rest, start, end) = (8.0f32, 22.0f32, 44.0f32);
-    let ang = if arm < 0.0 { rest } else { start + (end - start) * arm.clamp(0.0, 1.0) };
-    let len = r * 1.32;
+    // Tonearm at the angle skins.rs eased it to (see vinyl_arm_angle).
+    let (vx, vy) = (px + r * ARM_PIVOT.0, py + r * ARM_PIVOT.1);
+    let ang = arm;
+    let len = r * ARM_LEN;
     let a = (90.0 + ang).to_radians();
     let (tx, ty) = (vx + a.cos() * len, vy + a.sin() * len);
     if cx.top() {
