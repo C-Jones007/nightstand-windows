@@ -7,12 +7,38 @@ use crate::audio::player::player;
 use crate::core::engine::engine;
 use crate::{AppWindow, ClockState, FaceChip, InkDot, PartyState, SceneRow};
 use chrono::Local;
-use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel, Weak};
+use slint::{ComponentHandle, Image, ModelRc, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel, Weak};
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 use tiny_skia::Pixmap;
 
 const IDLE_MS: u64 = 120_000;
+/// Frames a second of the picture loops (strip, big).
+const LOOP_FPS: [f32; 2] = [15.0, 15.0];
+/// Most memory one picture loop may use (a very large screen gets fewer frames a second).
+const LOOP_BYTES: usize = 160 << 20;
+
+/// A picture's moving parts, made once as a loop of frames and played back over and over.
+struct FrameLoop {
+    key: String,
+    frames: Vec<Image>,
+    shown: usize,
+}
+
+/// A loop being made in the background.
+struct Making {
+    key: String,
+    rx: mpsc::Receiver<Vec<SharedPixelBuffer<Rgb8Pixel>>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for Making {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
 
 #[derive(Default)]
 struct St {
@@ -27,8 +53,10 @@ struct St {
     scene_base: [Option<Pixmap>; 2],
     /// When the pictures started moving (their clock).
     started: Option<Instant>,
-    /// When the big picture last moved.
+    /// When the big picture last moved (while its loop is still being made).
     anim_at: Option<Instant>,
+    loops: [Option<FrameLoop>; 2],
+    making: [Option<Making>; 2],
     flip: [FlipState; 2],
     changed_at: Option<Instant>,
     slide_dir: f32,
@@ -49,6 +77,38 @@ fn to_image(p: &Pixmap) -> Image {
     Image::from_rgba8_premultiplied(buf)
 }
 
+/// An opaque picture as RGB (a quarter less memory than RGBA, for the stored loop frames).
+fn to_rgb(p: &Pixmap) -> SharedPixelBuffer<Rgb8Pixel> {
+    let mut b = SharedPixelBuffer::<Rgb8Pixel>::new(p.width(), p.height());
+    for (d, s) in b.make_mut_bytes().chunks_exact_mut(3).zip(p.data().chunks_exact(4)) {
+        d.copy_from_slice(&s[..3]);
+    }
+    b
+}
+
+/// Starts making a picture's loop on a background thread.
+fn make_loop(key: String, base: &Pixmap, scene: Scene, which: usize) -> Making {
+    let px = (base.width() as usize * base.height() as usize * 3).max(1);
+    let want = (cd::LOOP_SECS * LOOP_FPS[which / 2]) as usize;
+    let n = want.min(LOOP_BYTES / px).max(12);
+    let (tx, rx) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (base, quit) = (base.clone(), stop.clone());
+    std::thread::spawn(move || {
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            if quit.load(Ordering::Relaxed) {
+                return;
+            }
+            let mut pix = base.clone();
+            cd::draw_scene_anim(&mut pix, scene, i as f32 * cd::LOOP_SECS / n as f32);
+            out.push(to_rgb(&pix));
+        }
+        let _ = tx.send(out);
+    });
+    Making { key, rx, stop }
+}
+
 fn palette() -> (Scene, look::Palette) {
     let e = engine();
     cd::clock_palette(&e.clock_scene.get(), &look::named(&e.theme.get()))
@@ -61,8 +121,9 @@ pub fn wire(ui: &AppWindow) {
         let Some(ui) = weak.upgrade() else { return };
         // The clocks are drawn at more pixels than the screen shows (2× for the strip, 1.5× for
         // the big ones) and scaled down smoothly, so their edges look clean, not stepped. The
-        // soft, moving pictures behind them are drawn at 0.75× to keep the animation light.
-        let k = ui.window().scale_factor() * [0.75, 2.0, 0.75, 1.5, 1.5][which.clamp(0, 4) as usize];
+        // soft, moving pictures behind them are drawn at less (0.75× strip, 0.6× big) so their
+        // stored frame loops stay small.
+        let k = ui.window().scale_factor() * [0.75, 2.0, 0.6, 1.5, 1.5][which.clamp(0, 4) as usize];
         let size = ((w * k).round().max(0.0) as u32, (h * k).round().max(0.0) as u32);
         ST.with(|s| s.borrow_mut().sizes[which.clamp(0, 4) as usize] = size);
     });
@@ -302,16 +363,20 @@ fn tick(weak: &Weak<AppWindow>) {
         let slide_dir = s.slide_dir;
         let sec_key = format!("{}|{}|{}|{}|{}|{}", now.timestamp(), face, ink, pal.name, use_24h, scene as u8);
 
-        let anim_t = s.started.get_or_insert_with(Instant::now).elapsed().as_secs_f32() % 3600.0;
+        let anim_t = (s.started.get_or_insert_with(Instant::now).elapsed().as_secs_f64() % cd::LOOP_SECS as f64) as f32;
         for (which, on, centered) in [(0usize, strip_on, false), (2, big_on, true)] {
+            let bi = which / 2;
             if !on {
+                // Hidden: let its frame loop go (it is made again when it shows).
+                s.loops[bi] = None;
+                s.making[bi] = None;
                 continue;
             }
-            // The picture: its still parts are drawn once, its moving parts every frame on top
-            // (not while party mode covers the big one).
+            // The picture: its still parts are drawn once; its moving parts are made once as a
+            // loop of frames in the background and then just played back (not while party mode
+            // covers the big one).
             let (w, h) = s.sizes[which];
             let key = format!("{w}x{h}|{}|{:?}", pal.name, scene);
-            let bi = which / 2;
             let mut fresh = false;
             if w > 0 && h > 0 && s.keys[which] != key {
                 if let Some(mut pix) = Pixmap::new(w, h) {
@@ -319,11 +384,40 @@ fn tick(weak: &Weak<AppWindow>) {
                     s.scene_base[bi] = Some(pix);
                     fresh = true;
                 }
-                s.keys[which] = key;
+                s.keys[which] = key.clone();
+                s.loops[bi] = None;
+                s.making[bi] = None;
             }
-            // The big one moves at 15 frames a second (it is slow, soft motion) to keep the CPU low.
+            let moves = cd::scene_moves(scene) && s.keys[which] == key;
+            if moves && s.loops[bi].is_none() && s.making[bi].as_ref().map_or(true, |m| m.key != key) {
+                if let Some(base) = s.scene_base[bi].as_ref() {
+                    s.making[bi] = Some(make_loop(key.clone(), base, scene, which));
+                }
+            }
+            if let Some(Ok(bufs)) = s.making[bi].as_ref().map(|m| m.rx.try_recv()) {
+                let frames = bufs.into_iter().map(Image::from_rgb8).collect();
+                s.loops[bi] = Some(FrameLoop { key: key.clone(), frames, shown: usize::MAX });
+                s.making[bi] = None;
+            }
+            let paused = which == 2 && party_on;
+            if let Some(l) = s.loops[bi].as_mut().filter(|l| l.key == key && !l.frames.is_empty()) {
+                let n = l.frames.len();
+                let i = ((anim_t / cd::LOOP_SECS * n as f32) as usize).min(n - 1);
+                if (i != l.shown || fresh) && !paused {
+                    l.shown = i;
+                    let img = l.frames[i].clone();
+                    if which == 0 {
+                        cs.set_strip_scene(img);
+                    } else {
+                        cs.set_big_scene(img);
+                    }
+                }
+                fresh = false;
+            }
+            // Until the loop is ready, the moving parts are drawn live (the big one at 15 frames
+            // a second).
             let due = which == 0 || s.anim_at.map_or(true, |a| a.elapsed() >= Duration::from_millis(66));
-            let animate = cd::scene_moves(scene) && !(which == 2 && party_on) && due;
+            let animate = moves && s.loops[bi].is_none() && !paused && due;
             if animate && which == 2 {
                 s.anim_at = Some(Instant::now());
             }
