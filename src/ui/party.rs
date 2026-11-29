@@ -5,6 +5,7 @@ use crate::audio::levels::{self, BANDS};
 use crate::{AppWindow, PartyState};
 use slint::{Color, ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, Weak};
 use std::cell::RefCell;
+use super::worker::Job;
 use std::time::{Duration, Instant};
 
 const COLS: [u32; 8] = [0xFF1744, 0x00E5FF, 0xFFEA00, 0xD500F9, 0x76FF03, 0xFF9100, 0x2979FF, 0xFFFFFF];
@@ -66,6 +67,8 @@ struct St {
     auto: bool,
     last_change: Instant,
     field: Option<Field>,
+    /// The Geiss picture's next step, worked out on a drawing thread (the field goes along).
+    job: Job<(Field, u64, Option<SharedPixelBuffer<Rgba8Pixel>>)>,
     levels: [f32; BANDS],
     kick: f32,
     n: u64,
@@ -75,7 +78,7 @@ struct St {
 thread_local! {
     static ST: RefCell<St> = RefCell::new(St {
         mode: 0, start: Instant::now(), beat: Beat { avg: 0.3, last_at: 0 }, speed: 1, fade: 0.0, color: COLS[0], ci: 0, shown_at: Instant::now(),
-        look: 0, auto: true, last_change: Instant::now(), field: None, levels: [0.0; BANDS], kick: 0.0, n: 0, rnd: 0x2545F4914F6CDD1D,
+        look: 0, auto: true, last_change: Instant::now(), field: None, job: Job::default(), levels: [0.0; BANDS], kick: 0.0, n: 0, rnd: 0x2545F4914F6CDD1D,
     });
     static TIMER: Timer = Timer::default();
 }
@@ -148,6 +151,7 @@ pub fn start(ui: &AppWindow, geiss: bool) {
         s.fade = 0.0;
         s.n = 0;
         s.field = None;
+        s.job.cancel();
     });
     let ps = ui.global::<PartyState>();
     ps.set_chooser_open(false);
@@ -166,6 +170,7 @@ pub fn stop(ui: &AppWindow) {
         let mut s = s.borrow_mut();
         s.mode = 0;
         s.field = None;
+        s.job.cancel();
     });
     let ps = ui.global::<PartyState>();
     // The last picture and colour stay while the party fades out; the next start replaces them.
@@ -232,7 +237,18 @@ fn frame(weak: &Weak<AppWindow>) {
             }
             return;
         }
-        // Geiss: a small picture that flows into itself each frame, drawn stretched.
+        // Geiss: a small picture that flows into itself each frame, drawn stretched. Each step is
+        // worked out on a drawing thread; the window only shows the finished picture.
+        if let Some((field, rnd, buf)) = s.job.take() {
+            s.field = Some(field);
+            s.rnd = rnd;
+            if let Some(buf) = buf {
+                ps.set_picture(Image::from_rgba8(buf));
+            }
+        }
+        if s.job.busy() {
+            return;
+        }
         let (ww, wh) = (ui.window().size().width.max(1), ui.window().size().height.max(1));
         let fw = 240usize;
         let fh = ((fw as f32 * wh as f32 / ww as f32) as usize).clamp(60, 480);
@@ -256,28 +272,31 @@ fn frame(weak: &Weak<AppWindow>) {
             s.kick = 1.0;
         }
         let (kick, n, levels) = (s.kick, s.n, s.levels);
+        let (warp, fade, shape, hue_speed) = (look.warp, look.fade, look.shape, look.hue_speed);
         let mut rnd = s.rnd;
-        let f = s.field.as_mut().unwrap();
-        // The music drives every look: the bass and the beats speed up and push each look's own
-        // movement (worked out again often, so it follows the music closely), and colours jump
-        // on a beat.
-        let bass = (levels[0] + levels[1] + levels[2]) / 3.0;
-        let pump = 0.7 + 1.2 * bass + 1.5 * kick;
-        if n % 3 == 0 || kick > 0.9 {
-            f.plan(look.warp, t, kick, pump);
-        }
-        f.flow(look.fade - (kick * 4.0) as i32);
-        f.paint(look.shape, &levels, t, t * look.hue_speed + kick * 0.15, kick, &mut rnd);
-        // The picture moves 60 times a second but is shown 30 times: stretching it over the
-        // whole window is the costly part.
-        if n % 2 == 0 {
-            let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(fw as u32, fh as u32);
-            for (d, p) in buf.make_mut_slice().iter_mut().zip(f.px.iter()) {
-                *d = Rgba8Pixel { r: (p >> 16) as u8, g: (p >> 8) as u8, b: *p as u8, a: 255 };
+        let mut f = s.field.take().unwrap();
+        s.job.start(move || {
+            // The music drives every look: the bass and the beats speed up and push each look's
+            // own movement (worked out again often, so it follows the music closely), and colours
+            // jump on a beat.
+            let bass = (levels[0] + levels[1] + levels[2]) / 3.0;
+            let pump = 0.7 + 1.2 * bass + 1.5 * kick;
+            if n % 3 == 0 || kick > 0.9 {
+                f.plan(warp, t, kick, pump);
             }
-            ps.set_picture(Image::from_rgba8(buf));
-        }
-        s.rnd = rnd;
+            f.flow(fade - (kick * 4.0) as i32);
+            f.paint(shape, &levels, t, t * hue_speed + kick * 0.15, kick, &mut rnd);
+            // The picture moves 60 times a second but is shown 30 times: stretching it over the
+            // whole window is the costly part.
+            let buf = (n % 2 == 0).then(|| {
+                let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(fw as u32, fh as u32);
+                for (d, p) in buf.make_mut_slice().iter_mut().zip(f.px.iter()) {
+                    *d = Rgba8Pixel { r: (p >> 16) as u8, g: (p >> 8) as u8, b: *p as u8, a: 255 };
+                }
+                buf
+            });
+            (f, rnd, buf)
+        });
         s.kick *= 0.9;
         s.n += 1;
         if s.auto && s.last_change.elapsed() > Duration::from_secs(30) {

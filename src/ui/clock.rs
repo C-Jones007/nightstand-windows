@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 use tiny_skia::Pixmap;
+use super::worker::{self, Job};
 
 const IDLE_MS: u64 = 120_000;
 /// Frames a second of the picture loops (strip, big).
@@ -42,7 +43,7 @@ impl Drop for Making {
 
 #[derive(Default)]
 struct St {
-    fonts: Option<Fonts>,
+    fonts: Option<Arc<Fonts>>,
     fonts_tried: bool,
     /// Physical sizes of: strip picture, strip clock, big picture, big clock, big glass clock.
     sizes: [(u32, u32); 5],
@@ -50,7 +51,11 @@ struct St {
     keys: [String; 5],
     moving: [bool; 4],
     /// The still parts of the strip and big pictures (the moving parts go on a copy each frame).
-    scene_base: [Option<Pixmap>; 2],
+    scene_base: [Option<Arc<Pixmap>>; 2],
+    /// Pictures and clocks being drawn on the drawing threads (strip, big).
+    scene_job: [Job<SharedPixelBuffer<Rgba8Pixel>>; 2],
+    face_job: [Job<Option<(SharedPixelBuffer<Rgba8Pixel>, FlipState, bool)>>; 2],
+    glass_job: Job<Option<SharedPixelBuffer<Rgba8Pixel>>>,
     /// When the pictures started moving (their clock).
     started: Option<Instant>,
     /// When the big picture last moved (while its loop is still being made).
@@ -74,9 +79,12 @@ thread_local! {
     static TIMER: Timer = Timer::default();
 }
 
+fn to_buf(p: &Pixmap) -> SharedPixelBuffer<Rgba8Pixel> {
+    SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(p.data(), p.width(), p.height())
+}
+
 fn to_image(p: &Pixmap) -> Image {
-    let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(p.data(), p.width(), p.height());
-    Image::from_rgba8_premultiplied(buf)
+    Image::from_rgba8_premultiplied(to_buf(p))
 }
 
 /// An opaque picture as RGB (a quarter less memory than RGBA, for the stored loop frames).
@@ -89,24 +97,43 @@ fn to_rgb(p: &Pixmap) -> SharedPixelBuffer<Rgb8Pixel> {
 }
 
 /// Starts making a picture's loop on a background thread.
-fn make_loop(key: String, base: &Pixmap, scene: Scene, which: usize) -> Making {
+fn make_loop(key: String, base: &Arc<Pixmap>, scene: Scene, which: usize) -> Making {
     let px = (base.width() as usize * base.height() as usize * 3).max(1);
     let want = (cd::LOOP_SECS * LOOP_FPS[which / 2]) as usize;
     let n = want.min(LOOP_BYTES / px).max(12);
     let (tx, rx) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
-    let (base, quit) = (base.clone(), stop.clone());
-    std::thread::spawn(move || {
-        let mut out = Vec::with_capacity(n);
-        for i in 0..n {
-            if quit.load(Ordering::Relaxed) {
-                return;
+    // Several threads make the frames at once (each takes every k-th frame), each giving way to
+    // the window and other apps, so the loop is ready sooner without slowing anything down.
+    let k = std::thread::available_parallelism().map_or(2, |c| c.get()).saturating_sub(1).clamp(1, 4);
+    let (part_tx, part_rx) = mpsc::channel::<(usize, SharedPixelBuffer<Rgb8Pixel>)>();
+    for start in 0..k {
+        let (base, quit, part_tx) = (base.clone(), stop.clone(), part_tx.clone());
+        std::thread::spawn(move || {
+            worker::lower_priority();
+            for i in (start..n).step_by(k) {
+                if quit.load(Ordering::Relaxed) {
+                    return;
+                }
+                let mut pix = (*base).clone();
+                cd::draw_scene_anim(&mut pix, scene, i as f32 * cd::LOOP_SECS / n as f32, true);
+                if part_tx.send((i, to_rgb(&pix))).is_err() {
+                    return;
+                }
             }
-            let mut pix = base.clone();
-            cd::draw_scene_anim(&mut pix, scene, i as f32 * cd::LOOP_SECS / n as f32, true);
-            out.push(to_rgb(&pix));
+        });
+    }
+    drop(part_tx);
+    let quit = stop.clone();
+    std::thread::spawn(move || {
+        let mut out: Vec<Option<SharedPixelBuffer<Rgb8Pixel>>> = (0..n).map(|_| None).collect();
+        for (i, f) in part_rx {
+            out[i] = Some(f);
         }
-        let _ = tx.send(out);
+        if quit.load(Ordering::Relaxed) || out.iter().any(Option::is_none) {
+            return;
+        }
+        let _ = tx.send(out.into_iter().flatten().collect());
     });
     Making { key, rx, stop }
 }
@@ -349,7 +376,7 @@ fn tick(weak: &Weak<AppWindow>) {
         let mut s = s.borrow_mut();
         if !s.fonts_tried {
             s.fonts_tried = true;
-            s.fonts = Fonts::load();
+            s.fonts = Fonts::load().map(Arc::new);
         }
         // The face's name and dots for a moment after a change.
         let since = s.changed_at.map(|t| t.elapsed().as_secs_f32());
@@ -382,6 +409,7 @@ fn tick(weak: &Weak<AppWindow>) {
                 // Hidden: let its frame loop go (it is made again when it shows).
                 s.loops[bi] = None;
                 s.making[bi] = None;
+                s.scene_job[bi].cancel();
                 continue;
             }
             // The picture: its still parts are drawn once; its moving parts are made once as a
@@ -393,7 +421,7 @@ fn tick(weak: &Weak<AppWindow>) {
             if w > 0 && h > 0 && s.keys[which] != key {
                 if let Some(mut pix) = Pixmap::new(w, h) {
                     cd::draw_scene(&mut pix, scene, &pal, which == 0);
-                    s.scene_base[bi] = Some(pix);
+                    s.scene_base[bi] = Some(Arc::new(pix));
                     fresh = true;
                 }
                 s.keys[which] = key.clone();
@@ -433,19 +461,17 @@ fn tick(weak: &Weak<AppWindow>) {
             if animate && which == 2 {
                 s.anim_at = Some(Instant::now());
             }
-            if fresh || animate {
+            if let Some(buf) = s.scene_job[bi].take() {
+                let img = Image::from_rgba8_premultiplied(buf);
+                if which == 0 {
+                    cs.set_strip_scene(img);
+                } else {
+                    cs.set_big_scene(img);
+                }
+            }
+            if fresh && !animate {
                 if let Some(base) = s.scene_base[bi].as_ref() {
-                    let img = if animate {
-                        let mut pix = base.clone();
-                        if motion == 1 {
-                            cd::draw_scene_anim(&mut pix, scene, live_t, false);
-                        } else {
-                            cd::draw_scene_anim(&mut pix, scene, anim_t, true);
-                        }
-                        to_image(&pix)
-                    } else {
-                        to_image(base)
-                    };
+                    let img = to_image(base);
                     if which == 0 {
                         cs.set_strip_scene(img);
                     } else {
@@ -453,25 +479,45 @@ fn tick(weak: &Weak<AppWindow>) {
                     }
                 }
             }
+            if animate && !s.scene_job[bi].busy() {
+                if let Some(base) = s.scene_base[bi].clone() {
+                    s.scene_job[bi].start(move || {
+                        let mut pix = (*base).clone();
+                        if motion == 1 {
+                            cd::draw_scene_anim(&mut pix, scene, live_t, false);
+                        } else {
+                            cd::draw_scene_anim(&mut pix, scene, anim_t, true);
+                        }
+                        to_buf(&pix)
+                    });
+                }
+            }
             // The clock.
             let fi = which + 1;
             let (w, h) = s.sizes[fi];
             let key = format!("{w}x{h}|{sec_key}");
-            if w > 0 && h > 0 && (s.keys[fi] != key || s.moving[fi] || slide < 1.0) {
-                let Some(fonts) = s.fonts.take() else { continue };
-                if let Some(mut pix) = Pixmap::new(w, h) {
-                    let args = FaceArgs { face: &face, ink: &ink, pal: &pal, now, use_24h, centered, slide, slide_dir };
-                    let mut flip = std::mem::take(&mut s.flip[which / 2]);
-                    s.moving[fi] = cd::draw_face(&mut pix, &fonts, &mut flip, &args);
-                    s.flip[which / 2] = flip;
-                    let img = to_image(&pix);
+            if let Some(done) = s.face_job[bi].take() {
+                if let Some((buf, flip, moving)) = done {
+                    s.flip[bi] = flip;
+                    s.moving[fi] = moving;
+                    let img = Image::from_rgba8_premultiplied(buf);
                     if fi == 1 {
                         cs.set_strip_face(img);
                     } else {
                         cs.set_big_face(img);
                     }
                 }
-                s.fonts = Some(fonts);
+            }
+            if w > 0 && h > 0 && (s.keys[fi] != key || s.moving[fi] || slide < 1.0) && !s.face_job[bi].busy() {
+                let Some(fonts) = s.fonts.clone() else { continue };
+                let mut flip = std::mem::take(&mut s.flip[bi]);
+                let (face, ink, pal) = (face.clone(), ink.clone(), pal);
+                s.face_job[bi].start(move || {
+                    let mut pix = Pixmap::new(w, h)?;
+                    let args = FaceArgs { face: &face, ink: &ink, pal: &pal, now, use_24h, centered, slide, slide_dir };
+                    let moving = cd::draw_face(&mut pix, &fonts, &mut flip, &args);
+                    Some((to_buf(&pix), flip, moving))
+                });
                 s.keys[fi] = key;
             }
         }
@@ -480,10 +526,16 @@ fn tick(weak: &Weak<AppWindow>) {
         // party can fade straight to it).
         let (gw, gh) = s.sizes[4];
         let gkey = format!("{gw}x{gh}|{}|{use_24h}", now.timestamp());
-        if big_on && gw > 0 && gh > 0 && s.keys[4] != gkey {
-            if let (Some(fonts), Some(mut pix)) = (s.fonts.as_ref(), Pixmap::new(gw, gh)) {
-                cd::draw_glass(&mut pix, fonts, now, use_24h);
-                cs.set_big_glass(to_image(&pix));
+        if let Some(Some(buf)) = s.glass_job.take() {
+            cs.set_big_glass(Image::from_rgba8_premultiplied(buf));
+        }
+        if big_on && gw > 0 && gh > 0 && s.keys[4] != gkey && !s.glass_job.busy() {
+            if let Some(fonts) = s.fonts.clone() {
+                s.glass_job.start(move || {
+                    let mut pix = Pixmap::new(gw, gh)?;
+                    cd::draw_glass(&mut pix, &fonts, now, use_24h);
+                    Some(to_buf(&pix))
+                });
                 s.keys[4] = gkey;
             }
         }

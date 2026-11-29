@@ -10,15 +10,19 @@ use crate::core::engine::engine;
 use crate::{AppWindow, SkinState};
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, Weak};
 use std::cell::RefCell;
+use std::sync::Arc;
+use super::worker::Job;
 use std::time::{Duration, Instant};
 use tiny_skia::{Pixmap, Transform};
 
 #[derive(Default)]
 struct St {
-    fonts: Option<Fonts>,
+    fonts: Option<Arc<Fonts>>,
     /// The still parts of the skin, drawn once (see skindraw::BASE), and what they show.
-    base: Option<Pixmap>,
-    base_key: String,
+    base: Option<(String, Pixmap)>,
+    /// The picture being drawn on a drawing thread.
+    job: Job<Option<Drawn>>,
+    cover_job: Job<(String, Option<Pixmap>)>,
     fonts_tried: bool,
     /// Logical size of the drawing.
     size: (f32, f32),
@@ -34,7 +38,7 @@ struct St {
     /// The turntable is still moving (keep drawing).
     moving: bool,
     cover_url: Option<String>,
-    cover: Option<Pixmap>,
+    cover: Option<Arc<Pixmap>>,
     cover_checked: Option<Instant>,
     queue: Vec<(String, String)>,
     queue_key: (i32, i32),
@@ -47,9 +51,17 @@ struct St {
     extra: Option<Extra>,
 }
 
+/// A picture drawn on a drawing thread, ready to show.
+struct Drawn {
+    buf: SharedPixelBuffer<Rgba8Pixel>,
+    hits: Hits,
+    base: Option<(String, Pixmap)>,
+    secs: f64,
+}
+
 struct Extra {
     id: String,
-    image: Option<Pixmap>,
+    image: Option<Arc<Pixmap>>,
     image_wanted: bool,
     border: u32,
     effect: String,
@@ -79,7 +91,7 @@ fn make_extra(id: &str) -> Option<Extra> {
                 }
             });
         } else {
-            image = image_bytes(&engine().http, Some(&src)).and_then(|b| decode_pixmap(&b, 1600));
+            image = image_bytes(&engine().http, Some(&src)).and_then(|b| decode_pixmap(&b, 1600)).map(Arc::new);
         }
     }
     let colors: Vec<u32> = get("effectColors").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|c| hex_color(Some(c))).collect()).unwrap_or_default();
@@ -335,7 +347,7 @@ fn tick(weak: &Weak<AppWindow>) {
                     let got = WEB_IMAGE.lock().unwrap().take();
                     if let Some((wid, b)) = got {
                         if wid == x.id {
-                            x.image = decode_pixmap(&b, 1600);
+                            x.image = decode_pixmap(&b, 1600).map(Arc::new);
                             x.image_wanted = false;
                             s.key.clear();
                         }
@@ -353,13 +365,20 @@ fn tick(weak: &Weak<AppWindow>) {
                 let _ = super::cover(Some(u), || {}); // starts the download if it is not saved yet
             }
         }
-        if s.cover.is_none() && s.cover_checked.map_or(true, |c| c.elapsed() > Duration::from_millis(700)) {
+        // The cover is read and decoded on a drawing thread (it can take a while).
+        if let Some((u, pix)) = s.cover_job.take() {
+            if Some(&u) == s.cover_url.as_ref() && pix.is_some() {
+                s.cover = pix.map(Arc::new);
+                s.key.clear();
+            }
+        }
+        if s.cover.is_none() && !s.cover_job.busy() && s.cover_checked.map_or(true, |c| c.elapsed() > Duration::from_millis(700)) {
             s.cover_checked = Some(now);
-            if let Some(u) = &s.cover_url {
-                s.cover = load_cover(u);
-                if s.cover.is_some() {
-                    s.key.clear();
-                }
+            if let Some(u) = s.cover_url.clone() {
+                s.cover_job.start(move || {
+                    let pix = load_cover(&u);
+                    (u, pix)
+                });
             }
         }
         // The songs coming up, for the lists (only read when the place in the queue moves).
@@ -370,6 +389,22 @@ fn tick(weak: &Weak<AppWindow>) {
             s.queue = q.iter().skip(start).take(80).map(|t| (t.artist.clone(), t.title.clone())).collect();
         }
 
+        // A picture finished on a drawing thread: show it.
+        if let Some(done) = s.job.take().flatten() {
+            s.hits = done.hits;
+            s.base = done.base;
+            ui.global::<SkinState>().set_picture(Image::from_rgba8_premultiplied(done.buf));
+            PERF.with(|p| {
+                let mut p = p.borrow_mut();
+                p.0 += 1;
+                p.1 += done.secs;
+                if p.0 == 900 {
+                    #[cfg(debug_assertions)]
+                    crate::core::log::i("Skin", format!("{k}: {:.1} ms a frame (drawing thread)", p.1 / 900.0 * 1000.0));
+                    *p = (0, 0.0);
+                }
+            });
+        }
         // Draw only while something moves or changes.
         let (w, h) = s.size;
         let scale = ui.window().scale_factor();
@@ -383,32 +418,23 @@ fn tick(weak: &Weak<AppWindow>) {
         if !busy && key == s.key {
             return;
         }
+        // Still drawing the last picture: try again next tick (the window never waits for it).
+        if s.job.busy() {
+            return;
+        }
         if key != s.key && !n.is_playing {
             s.settle_until = Some(now + Duration::from_millis(3000));
         }
         s.key = key;
         if !s.fonts_tried {
             s.fonts_tried = true;
-            s.fonts = Fonts::load();
+            s.fonts = Fonts::load().map(Arc::new);
         }
-        let Some(fonts) = s.fonts.take() else { return };
+        let Some(fonts) = s.fonts.clone() else { return };
         let queue = s.queue.clone();
         let title = n.track.as_ref().map(|t| t.title.clone()).unwrap_or_else(|| if n.count > 0 { "Loading…".into() } else { "Press play to shuffle your library".into() });
         let artist = n.track.as_ref().map(|t| t.artist.clone()).unwrap_or_default();
-        let song = Song {
-            title: &title,
-            artist: &artist,
-            is_playing: n.is_playing,
-            play_when_ready: n.play_when_ready,
-            pos_ms: n.position_ms,
-            dur_ms: n.duration_ms,
-            index: n.index,
-            count: n.count,
-            liked,
-            queue: &queue,
-            queue_start: n.index.max(0) as usize,
-        };
-        let t0 = Instant::now();
+        let (is_playing, play_when_ready, pos_ms, dur_ms, index, count) = (n.is_playing, n.play_when_ready, n.position_ms, n.duration_ms, n.index, n.count);
         let pal = s.extra.as_ref().filter(|_| k.starts_with("x:")).map(|x| x.pal).unwrap_or_else(|| palette(&k));
         let (levels, peaks, t, spin, arm) = (s.levels, s.peaks, s.t, s.spin, s.arm);
         // The parts that stay still are drawn once and kept; each frame starts from a copy.
@@ -422,53 +448,46 @@ fn tick(weak: &Weak<AppWindow>) {
             s.extra.as_ref().is_some_and(|x| x.image.is_some()),
             pal.name
         );
-        let draw = |pix: &mut Pixmap, layer: u8, s: &St| -> Hits {
-            let mut cx = Ctx { pix, t: Transform::from_scale(scale, scale), k: scale, fonts: &fonts, cover: s.cover.as_ref(), pal, layer };
-            match k.as_str() {
-                "AMP" => sd::amp(&mut cx, w, h, &song, &levels, &peaks, t),
-                "WHEEL" => sd::wheel(&mut cx, w, h, &song),
-                "VINYL" => sd::vinyl(&mut cx, w, h, &song, spin, arm),
-                "CHERRY" => sd::cherry(&mut cx, w, h, &song, t),
-                _ => match &s.extra {
-                    Some(x) => sd::extra(&mut cx, w, h, &song, &sd::ExtraLook { image: x.image.as_ref(), border: x.border, effect: &x.effect, colors: &x.colors }, t),
-                    None => Hits::default(),
-                },
-            }
-        };
-        let pix = if layered {
-            if s.base_key != base_key || s.base.is_none() {
-                let Some(mut b) = Pixmap::new(pw, ph) else {
-                    s.fonts = Some(fonts);
-                    return;
-                };
-                draw(&mut b, sd::BASE, &s);
-                s.base = Some(b);
-                s.base_key = base_key;
-            }
-            let mut pix = s.base.clone().unwrap();
-            s.hits = draw(&mut pix, sd::TOP, &s);
-            pix
-        } else {
-            let Some(mut pix) = Pixmap::new(pw, ph) else {
-                s.fonts = Some(fonts);
-                return;
+        // The kept still parts go to the drawing thread and come back with the picture.
+        let base = s.base.take().filter(|(bk, _)| *bk == base_key);
+        let cover = s.cover.clone();
+        let extra = s.extra.as_ref().map(|x| (x.image.clone(), x.border, x.effect.clone(), x.colors.clone()));
+        let kind = k.clone();
+        s.job.start(move || {
+            let t0 = Instant::now();
+            let song = Song { title: &title, artist: &artist, is_playing, play_when_ready, pos_ms, dur_ms, index, count, liked, queue: &queue, queue_start: index.max(0) as usize };
+            let draw = |pix: &mut Pixmap, layer: u8| -> Hits {
+                let mut cx = Ctx { pix, t: Transform::from_scale(scale, scale), k: scale, fonts: &fonts, cover: cover.as_deref(), pal, layer };
+                match kind.as_str() {
+                    "AMP" => sd::amp(&mut cx, w, h, &song, &levels, &peaks, t),
+                    "WHEEL" => sd::wheel(&mut cx, w, h, &song),
+                    "VINYL" => sd::vinyl(&mut cx, w, h, &song, spin, arm),
+                    "CHERRY" => sd::cherry(&mut cx, w, h, &song, t),
+                    _ => match &extra {
+                        Some((image, border, effect, colors)) => sd::extra(&mut cx, w, h, &song, &sd::ExtraLook { image: image.as_deref(), border: *border, effect, colors }, t),
+                        None => Hits::default(),
+                    },
+                }
             };
-            s.hits = draw(&mut pix, sd::ALL, &s);
-            s.base = None;
-            pix
-        };
-        s.fonts = Some(fonts);
-        let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(pix.data(), pw, ph);
-        ui.global::<SkinState>().set_picture(Image::from_rgba8_premultiplied(buf));
-        PERF.with(|p| {
-            let mut p = p.borrow_mut();
-            p.0 += 1;
-            p.1 += t0.elapsed().as_secs_f64();
-            if p.0 == 900 {
-                #[cfg(debug_assertions)]
-                crate::core::log::i("Skin", format!("{k} {pw}x{ph}: {:.1} ms a frame", p.1 / 900.0 * 1000.0));
-                *p = (0, 0.0);
-            }
+            let (pix, hits, base) = if layered {
+                let base = match base {
+                    Some(b) => b,
+                    None => {
+                        let mut b = Pixmap::new(pw, ph)?;
+                        draw(&mut b, sd::BASE);
+                        (base_key, b)
+                    }
+                };
+                let mut pix = base.1.clone();
+                let hits = draw(&mut pix, sd::TOP);
+                (pix, hits, Some(base))
+            } else {
+                let mut pix = Pixmap::new(pw, ph)?;
+                let hits = draw(&mut pix, sd::ALL);
+                (pix, hits, None)
+            };
+            let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(pix.data(), pw, ph);
+            Some(Drawn { buf, hits, base, secs: t0.elapsed().as_secs_f64() })
         });
     });
 }

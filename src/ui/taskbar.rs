@@ -468,8 +468,9 @@ fn tick(h: HWND) {
         return;
     }
     paint(h);
-    if !moving {
-        // Stay above the taskbar (not needed on every animation frame).
+    if !moving && needs_raise(h, tray) {
+        // Stay above the taskbar. Only when it has come above us: moving a window to the top
+        // 20 times a second made Windows reorder every window, so dragging any window stuttered.
         unsafe {
             let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
@@ -480,6 +481,27 @@ fn tick(h: HWND) {
             let _ = DwmFlush();
             let _ = PostMessageW(Some(h), WM_ANIM, WPARAM(0), LPARAM(0));
         }
+    }
+}
+
+/// True when this player is no longer top-most, or its taskbar has come above it.
+fn needs_raise(h: HWND, tray: HWND) -> bool {
+    unsafe {
+        if (GetWindowLongW(h, GWL_EXSTYLE) as u32) & WS_EX_TOPMOST.0 == 0 {
+            return true;
+        }
+        // Only the few top-most windows are above us, so this walk is short.
+        let mut w = GetWindow(h, GW_HWNDPREV).unwrap_or_default();
+        for _ in 0..64 {
+            if w.is_invalid() {
+                return false;
+            }
+            if w == tray {
+                return true;
+            }
+            w = GetWindow(w, GW_HWNDPREV).unwrap_or_default();
+        }
+        false
     }
 }
 

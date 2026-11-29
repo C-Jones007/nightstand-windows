@@ -9,6 +9,7 @@ mod skins;
 mod party;
 mod update;
 mod skindraw;
+mod worker;
 pub mod shell;
 mod signin;
 pub mod taskbar;
