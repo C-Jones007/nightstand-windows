@@ -1,10 +1,17 @@
 //! Our own sound pipeline: songs are decoded here (symphonia) and mixed into the speakers
 //! (WASAPI through cpal). Two decks for crossfades, a volume per deck, and the last samples kept
 //! for the spectrum bars. This does not use Windows' media player at all.
+//!
+//! The music is decoded and mixed a little ahead (about 100 ms) on its own high-priority thread
+//! into a small buffer; the speakers' callback only copies from that buffer. So the sound keeps
+//! playing smoothly when the computer is busy (moving windows, drawing, other apps), instead of
+//! breaking up whenever a decode or a lock makes the callback late.
 
 use crate::core::log;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use std::collections::VecDeque;
 use std::io::Cursor;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use symphonia::core::audio::SampleBuffer;
@@ -162,6 +169,9 @@ pub struct Deck {
 pub struct Mixer {
     pub decks: [Deck; 2],
     pub out_rate: u32,
+    /// Set by the player on pause, seek, play and a new song: the sound mixed ahead is thrown
+    /// away, so the change is heard at once (not after the buffer).
+    pub flush: bool,
     /// The last 2048 mixed mono samples, for the spectrum bars.
     pub recent: Vec<f32>,
     recent_pos: usize,
@@ -201,19 +211,122 @@ impl Mixer {
 
 pub type SharedMixer = Arc<Mutex<Mixer>>;
 
+/// Mixed sound waiting for the speakers (stereo frames).
+type Ring = Arc<Mutex<VecDeque<[f32; 2]>>>;
+
+/// How far ahead the music is mixed. More rides out longer busy moments; pause and seek are
+/// still instant (the buffer is thrown away).
+const AHEAD_MS: u32 = 100;
+
+/// Times the speakers asked for sound before it was ready (test builds log it).
+static SHORT: AtomicU64 = AtomicU64::new(0);
+
+/// How often the speakers had to wait for sound so far (for the audio test).
+pub fn short_count() -> u64 {
+    SHORT.load(Ordering::Relaxed)
+}
+
+/// Gives the mixing thread the priority Windows uses for audio (MMCSS "Pro Audio"), or at least
+/// a high one, so other work can't delay it.
+fn boost_audio_thread() {
+    use windows::core::w;
+    use windows::Win32::System::Threading::{AvSetMmThreadCharacteristicsW, GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
+    let mut task = 0u32;
+    let ok = unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task) }.is_ok();
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    }
+    if !ok {
+        log::w("Audio", "no audio priority for the mixing thread; using high priority");
+    }
+}
+
+/// Keeps the buffer filled: mixes 10 ms at a time until AHEAD_MS is ready, then naps briefly.
+fn mix_ahead(mixer: SharedMixer, ring: Ring) {
+    boost_audio_thread();
+    let mut chunk: Vec<[f32; 2]> = vec![];
+    let mut logged = (0u64, std::time::Instant::now());
+    // Tests can try a shorter buffer (about how the old way behaved): NIGHTSTAND_AHEAD_MS.
+    let ahead: u32 = std::env::var("NIGHTSTAND_AHEAD_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(AHEAD_MS);
+    loop {
+        let rate = mixer.lock().map(|m| m.out_rate).unwrap_or(48000).max(8000);
+        let have = ring.lock().map(|r| r.len()).unwrap_or(0);
+        if have >= (rate * ahead / 1000) as usize {
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            #[cfg(debug_assertions)]
+            {
+                let short = SHORT.load(Ordering::Relaxed);
+                if short != logged.0 && logged.1.elapsed().as_secs() >= 10 {
+                    log::i("Audio", format!("speakers were waiting for sound {} times", short - logged.0));
+                    logged = (short, std::time::Instant::now());
+                }
+            }
+            continue;
+        }
+        chunk.resize((rate / 100) as usize, [0.0; 2]);
+        let flushed = match mixer.lock() {
+            Ok(mut m) => {
+                let f = std::mem::take(&mut m.flush);
+                if f {
+                    // Drop what was mixed ahead before the change (under the mixer lock, so
+                    // nothing older gets added after).
+                    if let Ok(mut r) = ring.lock() {
+                        r.clear();
+                    }
+                }
+                m.render(&mut chunk);
+                f
+            }
+            Err(_) => {
+                chunk.fill([0.0; 2]);
+                false
+            }
+        };
+        let _ = flushed;
+        if let Ok(mut r) = ring.lock() {
+            r.extend(chunk.iter().copied());
+        }
+    }
+}
+
 /// Starts the sound output on its own thread. It reopens the speakers if they change or fail.
 pub fn start() -> SharedMixer {
-    let mixer = Arc::new(Mutex::new(Mixer { decks: Default::default(), out_rate: 48000, recent: vec![0.0; 2048], recent_pos: 0 }));
+    let mixer = Arc::new(Mutex::new(Mixer { decks: Default::default(), out_rate: 48000, flush: false, recent: vec![0.0; 2048], recent_pos: 0 }));
+    let ring: Ring = Arc::new(Mutex::new(VecDeque::with_capacity(48000)));
+    {
+        let (m, r) = (mixer.clone(), ring.clone());
+        std::thread::Builder::new().name("sound-mix".into()).spawn(move || mix_ahead(m, r)).expect("sound mixing thread");
+    }
     let m = mixer.clone();
     std::thread::Builder::new()
         .name("sound-out".into())
         .spawn(move || loop {
             let (tx, rx) = channel::<()>();
-            match open_stream(&m, tx) {
-                Ok(stream) => {
-                    let _ = rx.recv(); // wait for a device error, then reopen
+            match open_stream(&m, &ring, tx) {
+                Ok((stream, using)) => {
+                    // Follow Windows' default output: when it changes (Bluetooth connected,
+                    // headphones plugged in, speakers chosen in Windows), move the sound there.
+                    // Also reopen if the device fails.
+                    let moved = loop {
+                        match rx.recv_timeout(std::time::Duration::from_millis(500)) {
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                                if let Some(now) = default_output_name() {
+                                    if now != using {
+                                        break Some(now);
+                                    }
+                                }
+                            }
+                            _ => break None,
+                        }
+                    };
                     drop(stream);
-                    log::w("Audio", "sound device changed or failed, reopening");
+                    match moved {
+                        Some(to) => {
+                            log::i("Audio", format!("Windows' default output changed to {to}; switching"));
+                            continue;
+                        }
+                        None => log::w("Audio", "sound device failed, reopening"),
+                    }
                 }
                 Err(e) => log::w("Audio", format!("can't open the speakers: {e}")),
             }
@@ -223,24 +336,44 @@ pub fn start() -> SharedMixer {
     mixer
 }
 
-fn open_stream(mixer: &SharedMixer, failed: Sender<()>) -> Result<cpal::Stream, String> {
+/// The name of Windows' default output device now.
+fn default_output_name() -> Option<String> {
+    cpal::default_host().default_output_device().and_then(|d| d.name().ok())
+}
+
+/// Opens Windows' default output; returns the stream and the device's name.
+fn open_stream(mixer: &SharedMixer, ring: &Ring, failed: Sender<()>) -> Result<(cpal::Stream, String), String> {
     let host = cpal::default_host();
     let dev = host.default_output_device().ok_or("no speakers")?;
+    let using = dev.name().unwrap_or_default();
     let cfg = dev.default_output_config().map_err(|e| e.to_string())?;
     let rate = cfg.sample_rate().0;
     let channels = cfg.channels() as usize;
-    mixer.lock().unwrap().out_rate = rate;
+    {
+        let mut m = mixer.lock().unwrap();
+        m.out_rate = rate;
+        m.flush = true; // what was mixed for the old speakers is at the wrong rate
+    }
     log::i("Audio", format!("speakers: {} at {rate} Hz, {channels} channels, {:?}", dev.name().unwrap_or_default(), cfg.sample_format()));
-    let m = mixer.clone();
-    let mut frames: Vec<[f32; 2]> = vec![];
-    let mut fill = move |n: usize| -> Vec<[f32; 2]> {
-        frames.resize(n, [0.0; 2]);
-        if let Ok(mut mx) = m.lock() {
-            mx.render(&mut frames);
-        } else {
-            frames.fill([0.0; 2]);
+    // The speakers' callback: copies mixed sound from the buffer. It never decodes and never waits
+    // for the mixer (silence only if the buffer ran dry).
+    let r = ring.clone();
+    let fill = move |out: &mut dyn FnMut(usize, [f32; 2]), n: usize| {
+        let mut q = r.lock().unwrap_or_else(|e| e.into_inner());
+        let mut short = false;
+        for i in 0..n {
+            let f = match q.pop_front() {
+                Some(f) => f,
+                None => {
+                    short = true;
+                    [0.0; 2]
+                }
+            };
+            out(i, f);
         }
-        frames.clone()
+        if short {
+            SHORT.fetch_add(1, Ordering::Relaxed);
+        }
     };
     let err = move |e: cpal::StreamError| {
         log::w("Audio", format!("sound output error: {e}"));
@@ -251,12 +384,12 @@ fn open_stream(mixer: &SharedMixer, failed: Sender<()>) -> Result<cpal::Stream, 
         cpal::SampleFormat::F32 => dev.build_output_stream(
             &config,
             move |data: &mut [f32], _| {
-                let fr = fill(data.len() / channels);
-                for (i, f) in fr.iter().enumerate() {
+                let n = data.len() / channels;
+                fill(&mut |i, f| {
                     for c in 0..channels {
                         data[i * channels + c] = if c < 2 { f[c] } else { 0.0 };
                     }
-                }
+                }, n);
             },
             err,
             None,
@@ -264,12 +397,12 @@ fn open_stream(mixer: &SharedMixer, failed: Sender<()>) -> Result<cpal::Stream, 
         cpal::SampleFormat::I16 => dev.build_output_stream(
             &config,
             move |data: &mut [i16], _| {
-                let fr = fill(data.len() / channels);
-                for (i, f) in fr.iter().enumerate() {
+                let n = data.len() / channels;
+                fill(&mut |i, f| {
                     for c in 0..channels {
                         data[i * channels + c] = if c < 2 { (f[c] * 32767.0) as i16 } else { 0 };
                     }
-                }
+                }, n);
             },
             err,
             None,
@@ -278,5 +411,5 @@ fn open_stream(mixer: &SharedMixer, failed: Sender<()>) -> Result<cpal::Stream, 
     }
     .map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
-    Ok(stream)
+    Ok((stream, using))
 }

@@ -22,6 +22,10 @@ fn main() -> Result<(), slint::PlatformError> {
         play_test();
         return Ok(());
     }
+    if args.first().map(String::as_str) == Some("--audiotest") {
+        audio_test();
+        return Ok(());
+    }
     if args.first().map(String::as_str) == Some("--skinbench") {
         ui::skin_bench();
         return Ok(());
@@ -96,6 +100,45 @@ fn self_test() {
 }
 
 /// Plays your library for 45 seconds and prints what happens (titles and times only).
+/// Plays silently while every core is kept busy, and counts how often the speakers had to wait
+/// for sound (each one is a skip you would hear): `--audiotest`.
+fn audio_test() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let p = audio::player::player();
+    p.mute_for_test();
+    p.play();
+    for _ in 0..30 {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        if p.now.with(|n| n.is_playing && n.position_ms > 1000) {
+            break;
+        }
+    }
+    p.mute_for_test();
+    let calm = audio::output::short_count();
+    std::thread::sleep(std::time::Duration::from_secs(10));
+    println!("quiet computer, 10 s: speakers waited {} times", audio::output::short_count() - calm);
+    let stop = Arc::new(AtomicBool::new(false));
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+    for _ in 0..cores * 2 {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let mut x = 1u64;
+            while !stop.load(Ordering::Relaxed) {
+                x = x.wrapping_mul(6364136223846793005).wrapping_add(1);
+                std::hint::black_box(x);
+            }
+        });
+    }
+    let busy = audio::output::short_count();
+    std::thread::sleep(std::time::Duration::from_secs(20));
+    stop.store(true, Ordering::Relaxed);
+    println!("every core busy ({} threads), 20 s: speakers waited {} times", cores * 2, audio::output::short_count() - busy);
+    let n = p.now.get();
+    println!("song position {} s, playing={}", n.position_ms / 1000, n.is_playing);
+    p.pause();
+}
+
 fn play_test() {
     let p = audio::player::player();
     audio::smtc::start();

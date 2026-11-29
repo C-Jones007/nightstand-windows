@@ -191,6 +191,9 @@ impl Player {
             m.decks[deck].song = None;
             m.decks[deck].playing = false;
             m.decks[deck].just_ended = false;
+            if deck == g.active {
+                m.flush = true; // a new song: stop the old one at once
+            }
         }
         let (me, id, title) = (self.clone(), t.id(), t.title.clone());
         spawn(move || {
@@ -208,6 +211,9 @@ impl Player {
                         m.decks[deck].just_ended = false;
                         // The active deck follows play/pause; a crossfade's new deck always plays.
                         m.decks[deck].playing = if deck == g.active { g.play_when_ready || play } else { true };
+                        if deck == g.active {
+                            m.flush = true;
+                        }
                     }
                     drop(g);
                     me.apply_volumes();
@@ -273,6 +279,7 @@ impl Player {
             let mut m = self.mixer.lock().unwrap();
             if m.decks[a].song.is_some() {
                 m.decks[a].playing = true;
+                m.flush = true; // skip the silence mixed while paused
             }
             if let Some(to) = xf {
                 m.decks[to].playing = true;
@@ -287,7 +294,11 @@ impl Player {
         g.play_when_ready = false;
         self.finish_crossfade_now(&mut g);
         let a = g.active;
-        self.mixer.lock().unwrap().decks[a].playing = false;
+        {
+            let mut m = self.mixer.lock().unwrap();
+            m.decks[a].playing = false;
+            m.flush = true; // stop at once, not after the sound mixed ahead
+        }
         drop(g);
         self.publish();
     }
@@ -340,9 +351,13 @@ impl Player {
 
     pub fn seek_to(&self, ms: i64) {
         let a = self.inner.lock().unwrap().active;
-        if let Some(s) = self.mixer.lock().unwrap().decks[a].song.as_mut() {
+        let mut guard = self.mixer.lock().unwrap();
+        let m = &mut *guard;
+        if let Some(s) = m.decks[a].song.as_mut() {
             s.seek(ms);
+            m.flush = true;
         }
+        drop(guard);
         self.publish();
     }
 
@@ -358,6 +373,11 @@ impl Player {
         let v = v.clamp(0.0, 1.0);
         self.inner.lock().unwrap().master = v;
         self.engine.prefs.set_volume(v);
+        self.apply_volumes();
+    }
+    /// Silent playback for the audio test (not saved in the settings).
+    pub fn mute_for_test(&self) {
+        self.inner.lock().unwrap().master = 0.0;
         self.apply_volumes();
     }
     pub fn volume(&self) -> f64 {
