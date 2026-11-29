@@ -429,7 +429,8 @@ fn tick(weak: &Weak<AppWindow>) {
                 s.making[bi] = None;
             }
             let moves = cd::scene_moves(scene) && s.keys[which] == key && motion != 2;
-            if moves && motion == 0 && s.loops[bi].is_none() && s.making[bi].as_ref().map_or(true, |m| m.key != key) {
+            let covered = which == 2 && party_on;
+            if moves && motion == 0 && !covered && s.loops[bi].is_none() && s.making[bi].as_ref().map_or(true, |m| m.key != key) {
                 if let Some(base) = s.scene_base[bi].as_ref() {
                     s.making[bi] = Some(make_loop(key.clone(), base, scene, which));
                 }

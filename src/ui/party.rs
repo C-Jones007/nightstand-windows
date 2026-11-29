@@ -81,6 +81,8 @@ thread_local! {
         look: 0, auto: true, last_change: Instant::now(), field: None, job: Job::default(), levels: [0.0; BANDS], kick: 0.0, n: 0, rnd: 0x2545F4914F6CDD1D,
     });
     static TIMER: Timer = Timer::default();
+    /// When the last Geiss picture was shown (test builds log long pauses).
+    static PAUSES: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
 }
 
 pub fn running() -> bool {
@@ -210,6 +212,16 @@ fn frame(weak: &Weak<AppWindow>) {
     if !super::shell::window_shown() {
         return;
     }
+    #[cfg(debug_assertions)]
+    {
+        thread_local!(static LAST_FRAME: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) });
+        let now = Instant::now();
+        if let Some(prev) = LAST_FRAME.with(|l| l.replace(Some(now))) {
+            if now - prev > Duration::from_millis(100) {
+                crate::core::log::i("Party", format!("window thread busy: {} ms between party frames", (now - prev).as_millis()));
+            }
+        }
+    }
     let ps = ui.global::<PartyState>();
     let mut change_now = false;
     ST.with(|s| {
@@ -244,13 +256,24 @@ fn frame(weak: &Weak<AppWindow>) {
             s.rnd = rnd;
             if let Some(buf) = buf {
                 ps.set_picture(Image::from_rgba8(buf));
+                #[cfg(debug_assertions)]
+                PAUSES.with(|p| {
+                    let now = Instant::now();
+                    if let Some(prev) = p.replace(Some(now)) {
+                        let gap = now - prev;
+                        if gap > Duration::from_millis(150) {
+                            crate::core::log::i("Party", format!("Geiss picture late: {} ms since the last one", gap.as_millis()));
+                        }
+                    }
+                });
             }
         }
         if s.job.busy() {
             return;
         }
         let (ww, wh) = (ui.window().size().width.max(1), ui.window().size().height.max(1));
-        let fw = 240usize;
+        // Sharper on bigger windows: about a third of the window's width (240 to 640 dots).
+        let fw = (ww as usize / 3).clamp(240, 640) / 16 * 16;
         let fh = ((fw as f32 * wh as f32 / ww as f32) as usize).clamp(60, 480);
         if s.field.as_ref().map_or(true, |f| f.w != fw || f.h != fh) {
             s.field = Some(Field::new(fw, fh));
@@ -279,13 +302,19 @@ fn frame(weak: &Weak<AppWindow>) {
             // The music drives every look: the bass and the beats speed up and push each look's
             // own movement (worked out again often, so it follows the music closely), and colours
             // jump on a beat.
+            #[cfg(debug_assertions)]
+            let started = Instant::now();
             let bass = (levels[0] + levels[1] + levels[2]) / 3.0;
             let pump = 0.7 + 1.2 * bass + 1.5 * kick;
-            if n % 3 == 0 || kick > 0.9 {
-                f.plan(warp, t, kick, pump);
-            }
+            f.plan(warp, t, kick, pump, (n % 3) as usize);
+            #[cfg(debug_assertions)]
+            let planned = started.elapsed().as_millis();
             f.flow(fade - (kick * 4.0) as i32);
+            #[cfg(debug_assertions)]
+            let flowed = started.elapsed().as_millis();
             f.paint(shape, &levels, t, t * hue_speed + kick * 0.15, kick, &mut rnd);
+            #[cfg(debug_assertions)]
+            let painted = started.elapsed().as_millis();
             // The picture moves 60 times a second but is shown 30 times: stretching it over the
             // whole window is the costly part.
             let buf = (n % 2 == 0).then(|| {
@@ -295,6 +324,10 @@ fn frame(weak: &Weak<AppWindow>) {
                 }
                 buf
             });
+            #[cfg(debug_assertions)]
+            if started.elapsed() > Duration::from_millis(50) {
+                crate::core::log::i("Party", format!("Geiss step slow: {} ms ({}x{}, shape {shape}, warp {warp}; plan to {planned}, flow to {flowed}, paint to {painted})", started.elapsed().as_millis(), fw, fh));
+            }
             (f, rnd, buf)
         });
         s.kick *= 0.9;
@@ -324,6 +357,17 @@ fn hsv(h: f32, s: f32, v: f32) -> u32 {
     0xFF00_0000 | (((r * 255.0) as u32) << 16) | (((g * 255.0) as u32) << 8) | (b * 255.0) as u32
 }
 
+/// How many pieces to split the Geiss maths into. On a 4-core PC splitting made it slower (the
+/// pieces wait for the busy cores), so it is split only on PCs with 8 or more cores.
+fn parts() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("NIGHTSTAND_GEISS_PARTS").ok().and_then(|v| v.parse().ok()).unwrap_or_else(|| {
+            std::thread::available_parallelism().map_or(1, |n| n.get() / 4).clamp(1, 4)
+        })
+    })
+}
+
 fn rand(r: &mut u64) -> f32 {
     *r ^= *r << 13;
     *r ^= *r >> 7;
@@ -337,13 +381,23 @@ struct Field {
     px: Vec<u32>,
     next: Vec<u32>,
     src: Vec<usize>,
+    /// Each dot's distance and angle from the middle, worked out once (they never change).
+    polar: Vec<(f32, f32)>,
     cx: f32,
     cy: f32,
 }
 
 impl Field {
     fn new(w: usize, h: usize) -> Field {
-        Field { w, h, px: vec![0xFF00_0000; w * h], next: vec![0xFF00_0000; w * h], src: (0..w * h).collect(), cx: w as f32 / 2.0, cy: h as f32 / 2.0 }
+        let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+        let polar = (0..w * h)
+            .map(|i| {
+                let dx = ((i % w) as f32 - cx) / cx;
+                let dy = ((i / w) as f32 - cy) / cy;
+                ((dx * dx + dy * dy).sqrt() + 1e-4, dy.atan2(dx))
+            })
+            .collect();
+        Field { w, h, px: vec![0xFF00_0000; w * h], next: vec![0xFF00_0000; w * h], src: (0..w * h).collect(), polar, cx, cy }
     }
     fn x_of(&self, nx: f32) -> i32 {
         (self.cx + nx * self.cx) as i32
@@ -353,15 +407,24 @@ impl Field {
     }
 
     /// `pump` (about 1 with average music) scales how far the picture moves each frame.
-    fn plan(&mut self, warp: i32, t: f32, kick: f32, pump: f32) {
+    /// Only one third of the rows (`band` 0, 1 or 2) is worked out per step, so each step stays
+    /// light and the whole movement is fresh every three steps (about 50 ms).
+    fn plan(&mut self, warp: i32, t: f32, kick: f32, pump: f32, band: usize) {
         let (w, h, cx, cy) = (self.w, self.h, self.cx, self.cy);
         use std::f32::consts::PI;
-        for y in 0..h {
+        let (y0, y1) = (h * band / 3, h * (band + 1) / 3);
+        // Rows can be split over the CPU's cores (the angle maths is the heavy part).
+        let rows = (y1 - y0).div_ceil(parts()).max(1);
+        std::thread::scope(|sc| {
+        let polar = &self.polar;
+        for (ci, chunk) in self.src[y0 * w..y1 * w].chunks_mut(rows * w).enumerate() {
+        sc.spawn(move || {
+        for (ry, row) in chunk.chunks_mut(w).enumerate() {
+            let y = y0 + ci * rows + ry;
             for x in 0..w {
                 let dx = (x as f32 - cx) / cx;
                 let dy = (y as f32 - cy) / cy;
-                let r = (dx * dx + dy * dy).sqrt() + 1e-4;
-                let a0 = dy.atan2(dx);
+                let (r, a0) = polar[y * w + x];
                 let mut a = a0;
                 let mut rr = r;
                 let (mut ox, mut oy) = (0.0f32, 0.0f32);
@@ -412,29 +475,49 @@ impl Field {
                 }
                 ox *= pump;
                 oy *= pump;
-                let sx = ((cx + (rr * a.cos() + ox) * cx) as i32).clamp(0, w as i32 - 1) as usize;
-                let sy = ((cy + (rr * a.sin() + oy) * cy) as i32).clamp(0, h as i32 - 1) as usize;
-                self.src[y * w + x] = sy * w + sx;
+                let (sa, ca) = a.sin_cos();
+                let sx = ((cx + (rr * ca + ox) * cx) as i32).clamp(0, w as i32 - 1) as usize;
+                let sy = ((cy + (rr * sa + oy) * cy) as i32).clamp(0, h as i32 - 1) as usize;
+                row[x] = sy * w + sx;
             }
         }
+        });
+        }
+        });
     }
 
     fn flow(&mut self, fade: i32) {
         let n = self.w * self.h;
         let fade = fade.max(0) as u32;
-        for i in 0..n {
-            let s = self.src[i];
-            let a = self.px[s];
-            let b = self.px[if s + 1 < n { s + 1 } else { s }];
-            let r = ((((a >> 16) & 255) + ((b >> 16) & 255)) >> 1) * fade >> 8;
-            let g = ((((a >> 8) & 255) + ((b >> 8) & 255)) >> 1) * fade >> 8;
-            let bl = (((a & 255) + (b & 255)) >> 1) * fade >> 8;
-            self.next[i] = 0xFF00_0000 | (r << 16) | (g << 8) | bl;
-        }
+        let part = n.div_ceil(parts());
+        let (px, src) = (&self.px, &self.src);
+        std::thread::scope(|sc| {
+            for (ci, out) in self.next.chunks_mut(part).enumerate() {
+                sc.spawn(move || {
+                    for (j, d) in out.iter_mut().enumerate() {
+                        let s = src[ci * part + j];
+                        let a = px[s];
+                        let b = px[if s + 1 < n { s + 1 } else { s }];
+                        let r = ((((a >> 16) & 255) + ((b >> 16) & 255)) >> 1) * fade >> 8;
+                        let g = ((((a >> 8) & 255) + ((b >> 8) & 255)) >> 1) * fade >> 8;
+                        let bl = (((a & 255) + (b & 255)) >> 1) * fade >> 8;
+                        *d = 0xFF00_0000 | (r << 16) | (g << 8) | bl;
+                    }
+                });
+            }
+        });
         std::mem::swap(&mut self.px, &mut self.next);
     }
 
+    fn set(&mut self, x: i32, y: i32, color: u32) {
+        if x >= 0 && (x as usize) < self.w && y >= 0 && (y as usize) < self.h {
+            self.px[y as usize * self.w + x as usize] = color;
+        }
+    }
+
     fn dot(&mut self, x: i32, y: i32, color: u32, size: i32) {
+        // Sizes are for the old 240-wide picture; grow them with the picture.
+        let size = ((size as f32 * self.w as f32 / 240.0).round() as i32).max(1);
         for yy in (y - size + 1)..(y + size) {
             for xx in (x - size + 1)..(x + size) {
                 if xx >= 0 && (xx as usize) < self.w && yy >= 0 && (yy as usize) < self.h {
@@ -500,8 +583,8 @@ impl Field {
                     let dim = hsv(hue + fr * 0.4, 1.0, 0.45);
                     let mut xx = x + 1;
                     while xx < w {
-                        self.dot(xx, y, dim, 1);
-                        xx += 3;
+                        self.set(xx, y, dim);
+                        xx += 3 * (w / 240).max(1);
                     }
                 }
             }
@@ -553,8 +636,8 @@ impl Field {
                     let len = (band * h as f32 * 0.12) as i32;
                     let c = hsv(hue + b as f32 / bands as f32 * 0.6, 0.9, 0.5 + band * 0.5);
                     for x in (b as f32 * bar_w) as i32..((b + 1) as f32 * bar_w - 1.0) as i32 {
-                        for y in 0..=len {
-                            self.dot(x, y, c, 1);
+                        for y in 0..=len.min(h - 1) {
+                            self.set(x, y, c);
                         }
                     }
                 }

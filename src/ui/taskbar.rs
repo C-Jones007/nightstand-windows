@@ -21,7 +21,7 @@ use std::time::Instant;
 use tiny_skia::{Pixmap, Transform};
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
-use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::Graphics::Dwm::{DwmFlush, DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
@@ -421,7 +421,7 @@ fn tick(h: HWND) {
     };
     let y = tr.top + (band - sh) / 2;
 
-    // Hidden while a full-screen app (a game, a video) is in front on this screen.
+    // Hidden whenever its taskbar is out of sight (auto-hidden, or under a full-screen video).
     let full = fullscreen_in_front(tray);
     let mut cur = POINT::default();
     unsafe {
@@ -507,7 +507,66 @@ fn needs_raise(h: HWND, tray: HWND) -> bool {
 
 /// True when the window in front covers the whole screen that `tray` is on (and is not the
 /// desktop or a taskbar).
+/// True when this screen's taskbar can't be seen, so the player must hide too: the taskbar is
+/// hidden or slid off the screen (auto-hide), or a window above it in Windows' stacking order
+/// covers it (a full-screen video or game, even when another app is the active one).
 fn fullscreen_in_front(tray: HWND) -> bool {
+    if !unsafe { IsWindowVisible(tray) }.as_bool() {
+        return true;
+    }
+    let mut tr = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(tray, &mut tr);
+    }
+    let mon = unsafe { MonitorFromWindow(tray, MONITOR_DEFAULTTONEAREST) };
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if !unsafe { GetMonitorInfoW(mon, &mut mi) }.as_bool() {
+        return false;
+    }
+    let m = mi.rcMonitor;
+    // Auto-hide: only a thin line of the taskbar is left on the screen.
+    let (iw, ih) = (tr.right.min(m.right) - tr.left.max(m.left), tr.bottom.min(m.bottom) - tr.top.max(m.top));
+    if iw < 8 || ih < 8 {
+        return true;
+    }
+    let covers = |r: &RECT, a: &RECT| r.left <= a.left && r.top <= a.top && r.right >= a.right && r.bottom >= a.bottom;
+    // Walk the windows from the top down to the taskbar; anything real that covers the taskbar
+    // (or the whole screen) means the taskbar is out of sight.
+    let mut w = unsafe { GetTopWindow(None) }.ok();
+    let mut steps = 0;
+    while let Some(cur) = w {
+        if cur == tray || steps > 400 {
+            break;
+        }
+        steps += 1;
+        w = unsafe { GetWindow(cur, GW_HWNDNEXT) }.ok();
+        if !unsafe { IsWindowVisible(cur) }.as_bool() || unsafe { IsIconic(cur) }.as_bool() {
+            continue;
+        }
+        let ex = unsafe { GetWindowLongW(cur, GWL_EXSTYLE) } as u32;
+        if ex & WS_EX_TRANSPARENT.0 != 0 {
+            continue; // click-through overlays (game bars, screen recorders)
+        }
+        let mut cloaked = 0u32;
+        let _ = unsafe { DwmGetWindowAttribute(cur, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, 4) };
+        if cloaked != 0 {
+            continue; // on another virtual desktop, or a hidden Store app
+        }
+        let mut cls = [0u16; 64];
+        let n = unsafe { GetClassNameW(cur, &mut cls) } as usize;
+        let cls = String::from_utf16_lossy(&cls[..n]);
+        if matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "NightstandTaskbarPlayer") {
+            continue;
+        }
+        let mut r = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(cur, &mut r);
+        }
+        if covers(&r, &tr) || covers(&r, &m) {
+            return true;
+        }
+    }
+    // The active window filling this screen hides the taskbar too.
     let fg = unsafe { GetForegroundWindow() };
     if fg.is_invalid() || fg == tray {
         return false;
@@ -518,19 +577,14 @@ fn fullscreen_in_front(tray: HWND) -> bool {
     if matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "NightstandTaskbarPlayer") {
         return false;
     }
-    let mon = unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) };
-    if mon != unsafe { MonitorFromWindow(tray, MONITOR_DEFAULTTONEAREST) } {
-        return false; // full screen on another screen
+    if unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) } != mon {
+        return false;
     }
     let mut r = RECT::default();
     unsafe {
         let _ = GetWindowRect(fg, &mut r);
     }
-    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-    if !unsafe { GetMonitorInfoW(mon, &mut mi) }.as_bool() {
-        return false;
-    }
-    r.left <= mi.rcMonitor.left && r.top <= mi.rcMonitor.top && r.right >= mi.rcMonitor.right && r.bottom >= mi.rcMonitor.bottom
+    covers(&r, &m)
 }
 
 // ---- Drawing -----------------------------------------------------------------------------------

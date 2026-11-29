@@ -11,6 +11,7 @@ mod update;
 mod skindraw;
 mod worker;
 pub mod shell;
+mod edge_signin;
 mod signin;
 pub mod taskbar;
 
