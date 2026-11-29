@@ -22,6 +22,10 @@ fn main() -> Result<(), slint::PlatformError> {
         play_test();
         return Ok(());
     }
+    if let Some(secs) = args.first().and_then(|a| a.strip_prefix("--audiowatch:")).and_then(|s| s.parse::<u64>().ok()) {
+        audio_watch(secs);
+        return Ok(());
+    }
     if args.first().map(String::as_str) == Some("--audiotest") {
         audio_test();
         return Ok(());
@@ -136,6 +140,30 @@ fn audio_test() {
     println!("every core busy ({} threads), 20 s: speakers waited {} times", cores * 2, audio::output::short_count() - busy);
     let n = p.now.get();
     println!("song position {} s, playing={}", n.position_ms / 1000, n.is_playing);
+    p.pause();
+}
+
+/// Plays silently for a while and prints, every 5 s, how often the speakers had to wait for
+/// sound (for checking skips while other things happen on the PC): `--audiowatch:SECONDS`.
+fn audio_watch(secs: u64) {
+    let p = audio::player::player();
+    p.mute_for_test();
+    p.play();
+    for _ in 0..30 {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        if p.now.with(|n| n.is_playing && n.position_ms > 1000) {
+            break;
+        }
+    }
+    p.mute_for_test();
+    println!("watching");
+    let mut last = audio::output::short_count();
+    for i in 0..secs / 5 {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        let now = audio::output::short_count();
+        println!("{:>3}s: speakers waited {} times, longest gap between their requests {:.1} ms", (i + 1) * 5, now - last, audio::output::take_worst_gap_ms());
+        last = now;
+    }
     p.pause();
 }
 

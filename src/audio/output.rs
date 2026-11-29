@@ -214,9 +214,21 @@ pub type SharedMixer = Arc<Mutex<Mixer>>;
 /// Mixed sound waiting for the speakers (stereo frames).
 type Ring = Arc<Mutex<VecDeque<[f32; 2]>>>;
 
-/// How far ahead the music is mixed. More rides out longer busy moments; pause and seek are
-/// still instant (the buffer is thrown away).
-const AHEAD_MS: u32 = 100;
+/// How far ahead the music is mixed (more than the speakers' buffer, so their biggest request is
+/// always ready). More rides out longer busy moments; pause and seek are still quick (it is thrown
+/// away).
+const AHEAD_MS: u32 = 250;
+
+/// The buffer asked for at the speakers (Windows keeps this much ready to play).
+const DEVICE_MS: u32 = 100;
+
+/// The longest wait between two of the speakers' requests for sound (microseconds), for tests.
+static WORST_GAP_US: AtomicU64 = AtomicU64::new(0);
+
+/// The longest wait between the speakers' requests since the last call (ms), for tests.
+pub fn take_worst_gap_ms() -> f64 {
+    WORST_GAP_US.swap(0, Ordering::Relaxed) as f64 / 1000.0
+}
 
 /// Times the speakers asked for sound before it was ready (test builds log it).
 static SHORT: AtomicU64 = AtomicU64::new(0);
@@ -356,9 +368,21 @@ fn open_stream(mixer: &SharedMixer, ring: &Ring, failed: Sender<()>) -> Result<(
     }
     log::i("Audio", format!("speakers: {} at {rate} Hz, {channels} channels, {:?}", dev.name().unwrap_or_default(), cfg.sample_format()));
     // The speakers' callback: copies mixed sound from the buffer. It never decodes and never waits
-    // for the mixer (silence only if the buffer ran dry).
+    // for the mixer (silence only if the buffer ran dry). Its thread gets Windows' audio priority
+    // the first time it runs, so a busy PC (a browser loading pages) can't make it late.
     let r = ring.clone();
     let fill = move |out: &mut dyn FnMut(usize, [f32; 2]), n: usize| {
+        thread_local! {
+            static BOOSTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+            static LAST: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+        }
+        if !BOOSTED.with(|b| b.replace(true)) && std::env::var_os("NIGHTSTAND_NO_BOOST").is_none() {
+            boost_audio_thread();
+        }
+        let now = std::time::Instant::now();
+        if let Some(last) = LAST.with(|l| l.replace(Some(now))) {
+            WORST_GAP_US.fetch_max((now - last).as_micros() as u64, Ordering::Relaxed);
+        }
         let mut q = r.lock().unwrap_or_else(|e| e.into_inner());
         let mut short = false;
         for i in 0..n {
@@ -379,37 +403,66 @@ fn open_stream(mixer: &SharedMixer, ring: &Ring, failed: Sender<()>) -> Result<(
         log::w("Audio", format!("sound output error: {e}"));
         let _ = failed.send(());
     };
-    let config: cpal::StreamConfig = cfg.clone().into();
-    let stream = match cfg.sample_format() {
-        cpal::SampleFormat::F32 => dev.build_output_stream(
-            &config,
-            move |data: &mut [f32], _| {
-                let n = data.len() / channels;
-                fill(&mut |i, f| {
-                    for c in 0..channels {
-                        data[i * channels + c] = if c < 2 { f[c] } else { 0.0 };
-                    }
-                }, n);
-            },
-            err,
-            None,
-        ),
-        cpal::SampleFormat::I16 => dev.build_output_stream(
-            &config,
-            move |data: &mut [i16], _| {
-                let n = data.len() / channels;
-                fill(&mut |i, f| {
-                    for c in 0..channels {
-                        data[i * channels + c] = if c < 2 { (f[c] * 32767.0) as i16 } else { 0 };
-                    }
-                }, n);
-            },
-            err,
-            None,
-        ),
-        other => return Err(format!("sound format {other:?} not supported")),
+    let build = |config: &cpal::StreamConfig| match cfg.sample_format() {
+        cpal::SampleFormat::F32 => {
+            let fill = fill.clone();
+            dev.build_output_stream(
+                config,
+                move |data: &mut [f32], _| {
+                    let n = data.len() / channels;
+                    fill(&mut |i, f| {
+                        for c in 0..channels {
+                            data[i * channels + c] = if c < 2 { f[c] } else { 0.0 };
+                        }
+                    }, n);
+                },
+                err.clone(),
+                None,
+            )
+            .map_err(|e| e.to_string())
+        }
+        cpal::SampleFormat::I16 => {
+            let fill = fill.clone();
+            dev.build_output_stream(
+                config,
+                move |data: &mut [i16], _| {
+                    let n = data.len() / channels;
+                    fill(&mut |i, f| {
+                        for c in 0..channels {
+                            data[i * channels + c] = if c < 2 { (f[c] * 32767.0) as i16 } else { 0 };
+                        }
+                    }, n);
+                },
+                err.clone(),
+                None,
+            )
+            .map_err(|e| e.to_string())
+        }
+        other => Err(format!("sound format {other:?} not supported")),
+    };
+    // Ask Windows for a roomier buffer at the speakers (about DEVICE_MS instead of ~10 ms), so a
+    // moment of delay anywhere on the PC doesn't become a gap in the music. Music doesn't need
+    // the low delay games and calls do. If the device refuses, use its own size.
+    let mut config: cpal::StreamConfig = cfg.clone().into();
+    let want_ms: u32 = std::env::var("NIGHTSTAND_DEVICE_BUFFER_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(DEVICE_MS);
+    if want_ms > 0 {
+        let frames = rate * want_ms / 1000;
+        let frames = match cfg.buffer_size() {
+            cpal::SupportedBufferSize::Range { min, max } => frames.clamp(*min, *max),
+            cpal::SupportedBufferSize::Unknown => frames,
+        };
+        config.buffer_size = cpal::BufferSize::Fixed(frames);
     }
-    .map_err(|e| e.to_string())?;
+    let stream = match build(&config) {
+        Ok(s) => s,
+        Err(e) if config.buffer_size != cpal::BufferSize::Default => {
+            log::w("Audio", format!("speakers refused a {want_ms} ms buffer ({e}); using their own"));
+            config.buffer_size = cpal::BufferSize::Default;
+            build(&config)?
+        }
+        Err(e) => return Err(e),
+    };
     stream.play().map_err(|e| e.to_string())?;
+    log::i("Audio", format!("buffer at the speakers: {:?}", config.buffer_size));
     Ok((stream, using))
 }
