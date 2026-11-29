@@ -4,3 +4,6 @@
 /shots
 *.pfx
 secrets.rs
+
+# installer build folder
+tools/installer/target
