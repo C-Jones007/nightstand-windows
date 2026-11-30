@@ -3,7 +3,7 @@
 All changes to Nightstand Player for Windows, newest first. Downloads are on the
 [releases page](https://github.com/C-Jones007/nightstand-windows/releases).
 
-## 1.2.2 (not released yet)
+## 1.2.2 (30 November 2026)
 
 ### New
 - Equalizer in Settings → Sound: 10 bands (31 Hz to 16 kHz), 13 presets in a drop-down
