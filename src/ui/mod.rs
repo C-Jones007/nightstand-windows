@@ -12,6 +12,7 @@ mod skindraw;
 mod worker;
 pub mod shell;
 mod edge_signin;
+mod equalizer;
 mod signin;
 pub mod taskbar;
 

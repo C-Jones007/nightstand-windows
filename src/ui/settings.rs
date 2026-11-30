@@ -80,6 +80,7 @@ pub fn refresh(ui: &AppWindow) {
     st.set_clock_motion(e.prefs.clock_motion() as i32);
     st.set_leveler(e.leveler.get());
     st.set_crossfade(e.prefs.crossfade_sec() as i32);
+    super::equalizer::refresh(ui, true);
     st.set_play_after_close(e.prefs.play_after_close());
     st.set_start_with_windows(e.prefs.start_with_windows());
     st.set_taskbar_player(e.prefs.taskbar_player());
@@ -160,6 +161,7 @@ pub fn wire(ui: &AppWindow) {
     let _ = UI.set(SendWeak(ui.as_weak()));
     let st = ui.global::<SettingsState>();
     wire_forms(&st);
+    super::equalizer::wire(ui);
     st.on_sign_in(|spotify| {
         super::signin::open(spotify, || {
             std::thread::spawn(|| {

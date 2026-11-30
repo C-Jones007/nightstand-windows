@@ -1,45 +1,70 @@
-// A card at the bottom right when a newer version is out.
+// The update popup (once a day, like the phone app): a newer version, what's new in it and the
+// bugs it fixes, and the download progress.
 
 import { Theme, FlatButton } from "theme.slint";
 
 export global UpdateState {
     in property <bool> shown;
     in property <string> version;
-    in property <[string]> changes;
+    in property <string> installed;
+    in property <[string]> features;
+    in property <[string]> fixes;
     in property <string> status;
     in property <bool> busy;
     callback later();
     callback go();
 }
 
+component Heading inherits Text {
+    color: Theme.accent;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 1px;
+}
+
+component Point inherits Text {
+    color: Theme.text;
+    font-size: 13.5px;
+    wrap: word-wrap;
+}
+
 export component UpdateCard inherits Rectangle {
-    width: 340px;
+    width: 440px;
     height: col.preferred-height;
-    border-radius: 14px;
+    border-radius: 16px;
     background: Theme.rail;
     border-width: 1px;
     border-color: Theme.muted.with-alpha(0.3);
-    drop-shadow-blur: 18px;
-    drop-shadow-offset-y: 3px;
-    drop-shadow-color: #0007;
+    drop-shadow-blur: 24px;
+    drop-shadow-offset-y: 4px;
+    drop-shadow-color: #0009;
     TouchArea { }
     col := VerticalLayout {
-        padding-left: 18px;
-        padding-right: 18px;
-        padding-top: 14px;
-        padding-bottom: 14px;
-        spacing: 4px;
+        padding: 20px;
+        spacing: 6px;
         Text {
-            text: "Version " + UpdateState.version + " is ready";
+            text: "Update available";
             color: Theme.text;
-            font-size: 16px;
+            font-size: 19px;
             font-weight: 700;
         }
-        for c in UpdateState.changes: Text {
-            text: "• " + c;
+        Text {
+            text: "Version " + UpdateState.version + " is ready. You have " + UpdateState.installed + ".";
             color: Theme.muted;
             font-size: 13px;
             wrap: word-wrap;
+        }
+        if UpdateState.features.length > 0: VerticalLayout {
+            padding-top: 8px;
+            spacing: 4px;
+            Heading { text: "NEW"; }
+            for c in UpdateState.features: Point { text: "• " + c; }
+        }
+        if UpdateState.fixes.length > 0: VerticalLayout {
+            padding-top: 8px;
+            spacing: 4px;
+            Heading { text: "FIXED"; }
+            for c in UpdateState.fixes: Point { text: "• " + c; }
         }
         if UpdateState.status != "": Text {
             text: UpdateState.status;
@@ -47,7 +72,7 @@ export component UpdateCard inherits Rectangle {
             font-size: 12px;
         }
         HorizontalLayout {
-            padding-top: 8px;
+            padding-top: 12px;
             spacing: 8px;
             alignment: end;
             FlatButton {

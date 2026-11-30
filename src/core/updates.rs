@@ -9,6 +9,8 @@ use serde_json::Value;
 use std::io::{Read, Write};
 use std::sync::OnceLock;
 
+const DAY_MS: i64 = 24 * 3600_000;
+
 pub const REPO: &str = "C-Jones007/nightstand-player-releases";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -18,6 +20,37 @@ pub struct Release {
     pub url: String,
     pub size: i64,
     pub changes: Vec<String>,
+    /// New features since the installed version.
+    pub features: Vec<String>,
+    /// Bugs fixed since the installed version.
+    pub fixes: Vec<String>,
+}
+
+/// Splits release notes into new features and bug fixes ("Fixed: ..." lines are fixes).
+pub fn split_changes(lines: &[String]) -> (Vec<String>, Vec<String>) {
+    let (mut new, mut fixed) = (vec![], vec![]);
+    for l in lines {
+        // A brief summary: the first sentence only; skip lines that only lead into a sub-list.
+        if l.trim_end().ends_with(':') {
+            continue;
+        }
+        let l = &match l.find(". ") {
+            Some(i) => l[..i].to_string(),
+            None => l.trim_end_matches('.').to_string(),
+        };
+        let low = l.to_lowercase();
+        let cut = ["fixed:", "fix:", "bug fix:", "bugfix:"].iter().find(|p| low.starts_with(*p)).map(|p| p.len());
+        match cut {
+            Some(n) => {
+                let rest = l[n..].trim();
+                let mut c = rest.chars();
+                fixed.push(c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default());
+            }
+            None if low.starts_with("install") || low.starts_with("also attached") => {}
+            None => new.push(l.to_string()),
+        }
+    }
+    (new, fixed)
 }
 
 pub struct Updates {
@@ -33,6 +66,14 @@ pub fn updates() -> &'static Updates {
 }
 
 pub fn installed_version() -> &'static str {
+    // Test builds can pretend to be an older version to see the update popup.
+    #[cfg(debug_assertions)]
+    {
+        static V: OnceLock<Option<String>> = OnceLock::new();
+        if let Some(v) = V.get_or_init(|| std::env::var("NIGHTSTAND_PRETEND_VERSION").ok()) {
+            return v.as_str();
+        }
+    }
     env!("CARGO_PKG_VERSION")
 }
 
@@ -68,14 +109,17 @@ fn changes_from(body: &str, max: usize) -> Vec<String> {
 }
 
 impl Updates {
-    /// At start: at most every 12 hours, 20 s after the app opens (own thread).
+    /// Once a day, like the phone app: 20 s after the app opens if a day has passed, then
+    /// every hour it looks whether a day has passed since the last check (own thread).
     pub fn check_on_start(&'static self) {
-        if now_ms() - engine().prefs.last_update_check() < 12 * 3600_000 {
-            return;
-        }
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_secs(20));
-            self.check(false);
+            loop {
+                if now_ms() - engine().prefs.last_update_check() >= DAY_MS {
+                    self.check(false);
+                }
+                std::thread::sleep(std::time::Duration::from_secs(3600));
+            }
         });
     }
 
@@ -122,14 +166,17 @@ impl Updates {
                 continue;
             }
             if best.as_ref().map_or(true, |b| newer(&ver, &b.version)) {
-                best = Some(Release { tag, version: ver, url: asset["browser_download_url"].as_str().unwrap_or("").into(), size: asset["size"].as_i64().unwrap_or(0), changes: vec![] });
+                best = Some(Release { tag, version: ver, url: asset["browser_download_url"].as_str().unwrap_or("").into(), size: asset["size"].as_i64().unwrap_or(0), changes: vec![], features: vec![], fixes: vec![] });
             }
-            changes.extend(changes_from(j["body"].as_str().unwrap_or(""), 6));
+            changes.extend(changes_from(j["body"].as_str().unwrap_or(""), 12));
         }
         let Some(mut best) = best else {
             self.message.set(format!("You have the newest version ({}).", installed_version()));
             return;
         };
+        let (f, x) = split_changes(&changes);
+        best.features = if f.is_empty() && x.is_empty() { changes.iter().take(4).cloned().collect() } else { f.into_iter().take(4).collect() };
+        best.fixes = x.into_iter().take(4).collect();
         best.changes = changes.into_iter().take(8).collect();
         self.message.set(format!("Version {} is available.", best.version));
         if !manual && prefs.update_snoozed_tag() == best.tag && now_ms() < prefs.update_snoozed_until() {
@@ -138,11 +185,11 @@ impl Updates {
         self.offer.set(Some(best));
     }
 
-    /// "Later": don't offer this version again for 3 days.
+    /// "Later": ask again tomorrow (the daily check).
     pub fn later(&self) {
         if let Some(r) = self.offer.get() {
             engine().prefs.set_update_snoozed_tag(&r.tag);
-            engine().prefs.set_update_snoozed_until(now_ms() + 3 * 24 * 3600_000);
+            engine().prefs.set_update_snoozed_until(now_ms() + DAY_MS - 60_000);
         }
         self.offer.set(None);
     }

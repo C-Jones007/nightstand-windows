@@ -1,0 +1,82 @@
+# Changelog
+
+All changes to Nightstand Player for Windows, newest first. Downloads are on the
+[releases page](https://github.com/C-Jones007/nightstand-windows/releases).
+
+## 1.2.2 (not released yet)
+
+### New
+- Equalizer in Settings → Sound: 10 bands (31 Hz to 16 kHz), 13 presets in a drop-down
+  (Flat, Bass boost, Treble boost, Vocal, Rock, Pop, Jazz, Classical, Electronic, Hip-hop, Acoustic,
+  Loudness, Late night) and a live response curve
+- Equalizer advanced view (studio controls): preamp with auto preamp, band width (Q), bass cut
+  (high-pass), treble cut (low-pass), stereo width, balance and a clip guard (limiter)
+- Update popup once a day, like the phone app: shows what's new and which bugs are fixed, with
+  Update and Later (Later asks again the next day)
+
+### Fixed
+- Music no longer sounds harsh or "8-bit": songs are now changed to the speakers' rate with a
+  high-quality filter instead of repeated samples
+- 16-bit speakers get dithered sound instead of cut-off sound, so quiet parts stay smooth
+
+## 1.2.1 (29 November 2026)
+
+### New
+- Spotify sign-in: **Reset** and **Sign in with Microsoft Edge** buttons for when the captcha gets
+  stuck or says "something went wrong"
+- Spotify sign-in window is bigger, so the whole captcha fits
+- Party mode (Geiss): sharper picture on big screens
+
+### Fixed
+- The sign-in could jump away from a captcha page too early and start over
+- The taskbar player no longer shows over a full-screen video or game, and hides when the taskbar is
+  auto-hidden
+- Party mode no longer has short pauses
+
+## 1.2 (29 November 2026)
+
+### New
+- Setup .exe installer
+- The sound follows Windows' default output (Bluetooth, aux, other speakers) within half a second
+- Skins, clock, clock pictures and party mode are drawn on background threads
+
+### Fixed
+- Music no longer breaks up while you use other apps (browsing, switching tabs): audio priority and
+  a roomier buffer
+- Music no longer skips when the computer is busy, for example while you move windows
+- The taskbar player no longer makes other windows stutter while they are dragged
+
+## 1.1.3 (29 November 2026)
+
+### New
+- The clock pictures' loop is made faster, using several cores at low priority
+
+### Fixed
+- Music no longer skips or stutters when the computer is busy
+
+## 1.1.2 (29 November 2026)
+
+### New
+- Clock pictures: smooth loop, drawn live, or still (Settings → Clock)
+- Sharper clock, moving clock pictures and a real record arm
+- Party mode: glass clock, smooth fades, music-driven Geiss, lights behind the big clock
+- Taskbar player on every screen, with a volume slider
+
+### Fixed
+- The app could freeze ("stopped interacting")
+- Clicking the big clock's face now closes it
+
+## 1.1.1 (28 November 2026)
+
+### New
+- Smoother taskbar popup
+
+### Fixed
+- Nothing is drawn while the window is hidden (less CPU use)
+
+## 1.1.0 (28 November 2026)
+
+### New
+- First Rust version: YouTube Music and Spotify likes and playlists, search, skins, clock faces,
+  party mode, sleep timer, alarm, night mode, offline music, Windows widget, taskbar player, media
+  keys and the Windows media controls, update check

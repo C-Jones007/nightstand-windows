@@ -96,6 +96,195 @@ export global SettingsState {
     callback set-report-kind(int);
     callback report-pick-pictures();
     callback report-send(string, bool);
+    // Equalizer
+    in property <bool> eq-on;
+    in property <string> eq-summary;
+    in property <string> eq-preset;
+    in property <[string]> eq-presets;
+    in property <[float]> eq-bands; // -1..1 of the range (12 dB)
+    in property <[string]> eq-labels;
+    in property <bool> eq-advanced;
+    in property <bool> eq-auto-preamp;
+    in property <float> eq-preamp; // 0..1
+    in property <string> eq-preamp-text;
+    in property <string> eq-q-text;
+    in property <string> eq-low-cut;
+    in property <string> eq-high-cut;
+    in property <float> eq-width; // 0..1 (0..200%)
+    in property <string> eq-width-text;
+    in property <float> eq-balance; // 0..1 (left..right)
+    in property <string> eq-balance-text;
+    in property <bool> eq-limiter;
+    in property <string> eq-curve;
+    in property <float> eq-curve-w: 1000; // the curve's box width when its height is 200
+    callback eq-curve-size(float, float);
+    callback eq-pick-preset(string);
+    // band index, value -1..1, done (mouse let go)
+    callback eq-band(int, float, bool);
+    // what, value, done
+    callback eq-set(string, float, bool);
+}
+
+// A drop-down list: shows the choice; click to open the list under it.
+component Dropdown inherits VerticalLayout {
+    in property <string> value;
+    in property <[string]> options;
+    in-out property <bool> open: false;
+    callback picked(string);
+    spacing: 4px;
+    Rectangle {
+        height: 38px;
+        border-radius: 10px;
+        background: ta.has-hover ? Theme.bg.mix(Theme.text, 90%) : Theme.bg;
+        border-width: 1px;
+        border-color: open ? Theme.accent : Theme.muted.with-alpha(0.4);
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            Text {
+                text: root.value;
+                color: Theme.text;
+                font-size: 15px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            Icon {
+                text: open ? "" : "";
+                color: Theme.muted;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+        }
+        ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { open = !open; }
+        }
+    }
+    if open: Rectangle {
+        border-radius: 10px;
+        background: Theme.bg;
+        border-width: 1px;
+        border-color: Theme.muted.with-alpha(0.4);
+        VerticalLayout {
+            padding: 4px;
+            for o in root.options: Rectangle {
+                height: 32px;
+                border-radius: 7px;
+                background: o == root.value ? Theme.accent : ota.has-hover ? Theme.surface : transparent;
+                Text {
+                    x: 10px;
+                    text: o;
+                    color: o == root.value ? Theme.on-accent : Theme.text;
+                    font-size: 14px;
+                    vertical-alignment: center;
+                    height: parent.height;
+                }
+                ota := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.open = false;
+                        root.picked(o);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// One equalizer band: a tall slider from -12 dB (bottom) to +12 dB (top). Double-click: 0 dB.
+component BandSlider inherits VerticalLayout {
+    in property <float> value; // -1..1
+    in property <string> label;
+    callback changed(float, bool);
+    property <bool> dragging: false;
+    property <float> live: 0;
+    property <float> shown: dragging ? live : value;
+    spacing: 4px;
+    Text {
+        text: (shown > 0 ? "+" : "") + Math.round(shown * 12 * 2) / 2;
+        color: shown == 0 ? Theme.muted : Theme.accent;
+        font-size: 11px;
+        horizontal-alignment: center;
+    }
+    track := Rectangle {
+        height: 150px;
+        Rectangle {
+            width: 4px;
+            border-radius: 2px;
+            background: Theme.muted.with-alpha(0.3);
+        }
+        // The fill from the middle (0 dB) to the value.
+        Rectangle {
+            width: 4px;
+            border-radius: 2px;
+            background: Theme.accent;
+            y: shown > 0 ? parent.height / 2 * (1 - shown) : parent.height / 2;
+            height: parent.height / 2 * abs(shown);
+        }
+        Rectangle {
+            width: 16px;
+            height: 2px;
+            y: parent.height / 2 - 1px;
+            background: Theme.muted.with-alpha(0.5);
+        }
+        Rectangle {
+            width: 14px;
+            height: 14px;
+            border-radius: 7px;
+            y: parent.height / 2 * (1 - shown) - 7px;
+            background: dragging || bta.has-hover ? Theme.text : Theme.accent;
+        }
+        bta := TouchArea {
+            mouse-cursor: pointer;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                    dragging = true;
+                    live = max(-1, min(1, 1 - self.mouse-y / track.height * 2));
+                    changed(live, false);
+                } else if (e.kind == PointerEventKind.up && dragging) {
+                    dragging = false;
+                    changed(live, true);
+                }
+            }
+            moved => {
+                if (dragging) {
+                    live = max(-1, min(1, 1 - self.mouse-y / track.height * 2));
+                    changed(live, false);
+                }
+            }
+            double-clicked => {
+                dragging = false;
+                changed(0, true);
+            }
+            // The mouse wheel scrolls the page, not the band.
+            scroll-event(e) => { reject }
+        }
+    }
+    Text {
+        text: label;
+        color: Theme.muted;
+        font-size: 11px;
+        horizontal-alignment: center;
+    }
+}
+
+// A slider with a name on the left and its value on the right.
+component NamedBar inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value-text;
+    in property <float> value;
+    in property <bool> dim: false;
+    callback changed(float, bool);
+    spacing: 2px;
+    HorizontalLayout {
+        Text { text: label; color: dim ? Theme.muted : Theme.text; font-size: 15px; horizontal-stretch: 1; }
+        Text { text: value-text; color: dim ? Theme.muted : Theme.accent; font-size: 14px; font-weight: 600; }
+    }
+    Bar {
+        value: root.value;
+        moved(v) => { root.changed(v, false); }
+        released(v) => { root.changed(v, true); }
+    }
 }
 
 component SectionTitle inherits VerticalLayout {
@@ -445,6 +634,159 @@ export component SettingsPage inherits Rectangle {
                     info: "Keeps every song at about the same loudness. Music videos play with the album song's sound when YouTube Music has it.";
                     on: SettingsState.leveler;
                     toggled(v) => { SettingsState.set-leveler(v); }
+                }
+                eq-fold := Fold {
+                    title: "Equalizer";
+                    summary: SettingsState.eq-summary;
+                    highlight: SettingsState.eq-on;
+                }
+                if eq-fold.open: Rectangle {
+                    border-radius: 14px;
+                    background: Theme.surface;
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 10px;
+                        ToggleRow {
+                            label: "Equalizer";
+                            info: "Shapes the sound: more bass, clearer voices, softer highs. Pick a preset or drag the bands.";
+                            on: SettingsState.eq-on;
+                            toggled(v) => { SettingsState.eq-set("on", v ? 1 : 0, true); }
+                        }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            VerticalLayout {
+                                alignment: start;
+                                Text { height: 38px; text: "Preset"; color: Theme.text; font-size: 15px; vertical-alignment: center; }
+                            }
+                            Dropdown {
+                                horizontal-stretch: 1;
+                                value: SettingsState.eq-preset;
+                                options: SettingsState.eq-presets;
+                                picked(name) => { SettingsState.eq-pick-preset(name); }
+                            }
+                            VerticalLayout {
+                                alignment: start;
+                                padding-top: 3px;
+                                Chip {
+                                    text: "Reset";
+                                    off-color: Theme.bg;
+                                    clicked => { SettingsState.eq-set("reset", 0, true); }
+                                }
+                            }
+                        }
+                        // The response curve: what the settings do from 20 Hz (left) to 20 kHz (right).
+                        Rectangle {
+                            height: 90px;
+                            border-radius: 10px;
+                            background: Theme.bg;
+                            clip: true;
+                            init => { SettingsState.eq-curve-size(self.width / 1px, self.height / 1px); }
+                            changed width => { SettingsState.eq-curve-size(self.width / 1px, self.height / 1px); }
+                            Rectangle {
+                                y: parent.height / 2;
+                                height: 1px;
+                                background: Theme.muted.with-alpha(0.35);
+                            }
+                            Path {
+                                width: 100%;
+                                height: 100%;
+                                viewbox-width: SettingsState.eq-curve-w;
+                                viewbox-height: 200;
+                                commands: SettingsState.eq-curve;
+                                stroke: SettingsState.eq-on ? Theme.accent : Theme.muted;
+                                stroke-width: 2px;
+                            }
+                            Text { x: 8px; y: 4px; text: "+15 dB"; color: Theme.muted; font-size: 10px; }
+                            Text { x: 8px; y: parent.height - 16px; text: "−15 dB"; color: Theme.muted; font-size: 10px; }
+                            Text { x: parent.width - self.width - 8px; y: parent.height - 16px; text: "20 Hz → 20 kHz"; color: Theme.muted; font-size: 10px; }
+                        }
+                        HorizontalLayout {
+                            spacing: 2px;
+                            for b[i] in SettingsState.eq-bands: BandSlider {
+                                horizontal-stretch: 1;
+                                value: b;
+                                label: SettingsState.eq-labels[i];
+                                changed(v, done) => { SettingsState.eq-band(i, v, done); }
+                            }
+                        }
+                        Info { text: "Drag a band up or down (±12 dB). Double-click a band to set it back to 0. The level is lowered by itself when you boost, so the music never distorts."; }
+                        ToggleRow {
+                            label: "Advanced (studio controls)";
+                            info: "Preamp, band width (Q), bass and treble cut, stereo width, balance and a clip guard.";
+                            on: SettingsState.eq-advanced;
+                            toggled(v) => { SettingsState.eq-set("advanced", v ? 1 : 0, true); }
+                        }
+                        if SettingsState.eq-advanced: VerticalLayout {
+                            spacing: 10px;
+                            ToggleRow {
+                                label: "Auto preamp";
+                                info: "Lowers the level by the biggest boost, so nothing clips. Turn off to set the preamp yourself.";
+                                on: SettingsState.eq-auto-preamp;
+                                toggled(v) => { SettingsState.eq-set("auto-preamp", v ? 1 : 0, true); }
+                            }
+                            NamedBar {
+                                label: "Preamp";
+                                value-text: SettingsState.eq-preamp-text;
+                                value: SettingsState.eq-preamp;
+                                dim: SettingsState.eq-auto-preamp;
+                                changed(v, done) => { SettingsState.eq-set("preamp", v, done); }
+                            }
+                            HorizontalLayout {
+                                spacing: 12px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    Big { text: "Band width"; }
+                                    Info { text: "Low Q: wide and smooth. High Q: narrow and exact."; }
+                                }
+                                Stepper {
+                                    text: SettingsState.eq-q-text;
+                                    step(d) => { SettingsState.eq-set("q", d, true); }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 12px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    Big { text: "Bass cut"; }
+                                    Info { text: "Removes rumble below this (high-pass filter)."; }
+                                }
+                                Stepper {
+                                    text: SettingsState.eq-low-cut;
+                                    step(d) => { SettingsState.eq-set("low-cut", d, true); }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 12px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    Big { text: "Treble cut"; }
+                                    Info { text: "Softens hiss and harsh highs above this (low-pass filter)."; }
+                                }
+                                Stepper {
+                                    text: SettingsState.eq-high-cut;
+                                    step(d) => { SettingsState.eq-set("high-cut", d, true); }
+                                }
+                            }
+                            NamedBar {
+                                label: "Stereo width";
+                                value-text: SettingsState.eq-width-text;
+                                value: SettingsState.eq-width;
+                                changed(v, done) => { SettingsState.eq-set("width", v, done); }
+                            }
+                            NamedBar {
+                                label: "Balance";
+                                value-text: SettingsState.eq-balance-text;
+                                value: SettingsState.eq-balance;
+                                changed(v, done) => { SettingsState.eq-set("balance", v, done); }
+                            }
+                            ToggleRow {
+                                label: "Clip guard";
+                                info: "A limiter: holds loud peaks just under full volume instead of letting them crackle.";
+                                on: SettingsState.eq-limiter;
+                                toggled(v) => { SettingsState.eq-set("limiter", v ? 1 : 0, true); }
+                            }
+                        }
+                    }
                 }
                 HorizontalLayout {
                     padding-top: 6px;

@@ -51,8 +51,9 @@ fn main() -> Result<(), slint::PlatformError> {
     audio::smtc::start();
     core::offline::start();
     core::widget::start();
-    // Look for a newer version at start (at most every 12 hours; only the installed app).
-    if core::widget::packaged() {
+    // Look for a newer version once a day (only the installed app; test builds when pretending
+    // to be an older version).
+    if core::widget::packaged() || (cfg!(debug_assertions) && std::env::var_os("NIGHTSTAND_PRETEND_VERSION").is_some()) {
         core::updates::updates().check_on_start();
     }
     std::thread::spawn(|| {

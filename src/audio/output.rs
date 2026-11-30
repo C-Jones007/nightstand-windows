@@ -38,7 +38,52 @@ pub struct Song {
     pub ended: bool,
     /// Fractional read position for the rate change.
     frac: f64,
-    last: [f32; 2],
+    /// The last TAPS frames read, stored twice (so they are always one straight slice).
+    win: Box<[[f32; 2]; 2 * TAPS]>,
+    win_pos: usize,
+    /// Frames of silence fed in after the song's end (to play out the filter).
+    tail: usize,
+    /// The rate-change filter, made for this song's rate and the speakers' rate.
+    filter: Option<(u32, std::sync::Arc<Vec<f32>>)>,
+}
+
+/// Rate-change filter length (frames on each side of the point being played: TAPS / 2).
+const TAPS: usize = 48;
+/// Filter steps between two frames (finer in-between points are blended from the two nearest).
+const PHASES: usize = 256;
+
+/// A windowed-sinc low-pass filter table for changing from in_rate to out_rate: PHASES + 1 rows of
+/// TAPS weights. Keeps everything up to about 20 kHz and removes the harsh mirror tones that a
+/// plain rate change makes.
+fn make_filter(in_rate: u32, out_rate: u32) -> Vec<f32> {
+    let cut = (out_rate as f64 / in_rate as f64).min(1.0) * 0.95;
+    let half = TAPS as f64 / 2.0;
+    let beta = 9.0;
+    let bessel = |x: f64| {
+        let (mut sum, mut term) = (1.0, 1.0);
+        for k in 1..40 {
+            term *= (x / 2.0) / k as f64;
+            sum += term * term;
+        }
+        sum
+    };
+    let norm = bessel(beta);
+    let mut t = Vec::with_capacity((PHASES + 1) * TAPS);
+    for p in 0..=PHASES {
+        let frac = p as f64 / PHASES as f64;
+        let row: Vec<f64> = (0..TAPS)
+            .map(|k| {
+                let x = k as f64 - (half - 1.0) - frac;
+                let sinc = if x.abs() < 1e-9 { 1.0 } else { (std::f64::consts::PI * cut * x).sin() / (std::f64::consts::PI * cut * x) };
+                let r = x / half;
+                let w = if r.abs() >= 1.0 { 0.0 } else { bessel(beta * (1.0 - r * r).sqrt()) / norm };
+                cut * sinc * w
+            })
+            .collect();
+        let sum: f64 = row.iter().sum();
+        t.extend(row.iter().map(|v| (v / sum) as f32));
+    }
+    t
 }
 
 impl Song {
@@ -70,7 +115,10 @@ impl Song {
             duration_ms,
             ended: false,
             frac: 0.0,
-            last: [0.0; 2],
+            win: Box::new([[0.0; 2]; 2 * TAPS]),
+            win_pos: 0,
+            tail: 0,
+            filter: None,
         })
     }
 
@@ -87,6 +135,9 @@ impl Song {
                 self.pending_pos = 0;
                 self.played = done.actual_ts;
                 self.ended = false;
+                self.win.fill([0.0; 2]);
+                self.tail = 0;
+                self.frac = 0.0;
             }
             Err(e) => log::w("Audio", format!("seek failed: {e}")),
         }
@@ -131,26 +182,65 @@ impl Song {
         Some(f)
     }
 
-    /// Adds this song's sound into out (stereo, at out_rate) times vol.
+    /// Reads one more frame into the filter window (silence after the end). False once the
+    /// filter has played out.
+    fn push_frame(&mut self) -> bool {
+        let f = match self.next_frame() {
+            Some(f) => f,
+            None => {
+                self.tail += 1;
+                if self.tail > TAPS / 2 {
+                    return false;
+                }
+                [0.0; 2]
+            }
+        };
+        self.win[self.win_pos] = f;
+        self.win[self.win_pos + TAPS] = f;
+        self.win_pos = (self.win_pos + 1) % TAPS;
+        true
+    }
+
+    /// Adds this song's sound into out (stereo, at out_rate) times vol. Changes the rate with a
+    /// high-quality windowed-sinc filter (not by repeating samples, which sounds harsh).
     fn mix_into(&mut self, out: &mut [[f32; 2]], out_rate: u32, vol: f32) {
         let step = self.rate as f64 / out_rate as f64;
+        let same = self.rate == out_rate;
+        if !same && self.filter.as_ref().map(|f| f.0) != Some(out_rate) {
+            self.filter = Some((out_rate, std::sync::Arc::new(make_filter(self.rate, out_rate))));
+        }
+        let table = if same { None } else { self.filter.as_ref().map(|f| f.1.clone()) };
         for o in out.iter_mut() {
             if self.ended {
                 return;
             }
-            // Linear interpolation between the last frame and the next one.
             while self.frac >= 1.0 {
-                match self.next_frame() {
-                    Some(f) => self.last = f,
-                    None => {
-                        self.ended = true;
-                        return;
-                    }
+                if !self.push_frame() {
+                    self.ended = true;
+                    return;
                 }
                 self.frac -= 1.0;
             }
-            o[0] += self.last[0] * vol;
-            o[1] += self.last[1] * vol;
+            let w = &self.win[self.win_pos..self.win_pos + TAPS];
+            let (l, r) = match &table {
+                // Same rate: the frame itself (the window's middle).
+                None => (w[TAPS / 2 - 1][0], w[TAPS / 2 - 1][1]),
+                Some(t) => {
+                    let pf = self.frac * PHASES as f64;
+                    let p = (pf as usize).min(PHASES - 1);
+                    let a = (pf - p as f64) as f32;
+                    let (r0, r1) = (&t[p * TAPS..(p + 1) * TAPS], &t[(p + 1) * TAPS..(p + 2) * TAPS]);
+                    let (mut l, mut r) = (0.0f32, 0.0f32);
+                    for k in 0..TAPS {
+                        let c = r0[k] + (r1[k] - r0[k]) * a;
+                        l += w[k][0] * c;
+                        r += w[k][1] * c;
+                    }
+                    (l, r)
+                }
+            };
+            o[0] += l * vol;
+            o[1] += r * vol;
             self.frac += step;
         }
     }
@@ -175,6 +265,8 @@ pub struct Mixer {
     /// The last 2048 mixed mono samples, for the spectrum bars.
     pub recent: Vec<f32>,
     recent_pos: usize,
+    /// The equalizer (works on the mixed music).
+    eq: super::eq::Processor,
 }
 
 impl Mixer {
@@ -193,6 +285,7 @@ impl Mixer {
                 }
             }
         }
+        self.eq.process(out, rate);
         for f in out.iter_mut() {
             f[0] = f[0].clamp(-1.0, 1.0);
             f[1] = f[1].clamp(-1.0, 1.0);
@@ -303,7 +396,7 @@ fn mix_ahead(mixer: SharedMixer, ring: Ring) {
 
 /// Starts the sound output on its own thread. It reopens the speakers if they change or fail.
 pub fn start() -> SharedMixer {
-    let mixer = Arc::new(Mutex::new(Mixer { decks: Default::default(), out_rate: 48000, flush: false, recent: vec![0.0; 2048], recent_pos: 0 }));
+    let mixer = Arc::new(Mutex::new(Mixer { decks: Default::default(), out_rate: 48000, flush: false, recent: vec![0.0; 2048], recent_pos: 0, eq: Default::default() }));
     let ring: Ring = Arc::new(Mutex::new(VecDeque::with_capacity(48000)));
     {
         let (m, r) = (mixer.clone(), ring.clone());
@@ -429,7 +522,14 @@ fn open_stream(mixer: &SharedMixer, ring: &Ring, failed: Sender<()>) -> Result<(
                     let n = data.len() / channels;
                     fill(&mut |i, f| {
                         for c in 0..channels {
-                            data[i * channels + c] = if c < 2 { (f[c] * 32767.0) as i16 } else { 0 };
+                            // 16-bit speakers: TPDF dither (two random values, about one step of
+                            // noise) instead of cutting off, so quiet parts stay smooth, not grainy.
+                            data[i * channels + c] = if c < 2 {
+                                let d = fastrand::f32() - fastrand::f32();
+                                (f[c] * 32767.0 + d).round().clamp(-32768.0, 32767.0) as i16
+                            } else {
+                                0
+                            };
                         }
                     }, n);
                 },
@@ -465,4 +565,38 @@ fn open_stream(mixer: &SharedMixer, ring: &Ring, failed: Sender<()>) -> Result<(
     stream.play().map_err(|e| e.to_string())?;
     log::i("Audio", format!("buffer at the speakers: {:?}", config.buffer_size));
     Ok((stream, using))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The rate-change filter rebuilds a 44.1 kHz tone at 48 kHz points almost exactly (the old
+    /// way, repeating samples, was off by up to ~30% at high notes).
+    #[test]
+    fn filter_is_clean() {
+        let t = make_filter(44100, 48000);
+        for hz in [1000.0f64, 5000.0, 12000.0, 18000.0] {
+            let mut worst = 0.0f64;
+            for i in 0..2000 {
+                let pos = 100.0 + i as f64 * 44100.0 / 48000.0;
+                let base = pos.floor();
+                let frac = pos - base;
+                let pf = frac * PHASES as f64;
+                let p = (pf as usize).min(PHASES - 1);
+                let a = pf - p as f64;
+                let mut v = 0.0f64;
+                for k in 0..TAPS {
+                    let n = base + k as f64 - (TAPS / 2 - 1) as f64;
+                    let s = (2.0 * std::f64::consts::PI * hz * n / 44100.0).sin();
+                    let c = t[p * TAPS + k] as f64 * (1.0 - a) + t[(p + 1) * TAPS + k] as f64 * a;
+                    v += s * c;
+                }
+                let want = (2.0 * std::f64::consts::PI * hz * pos / 44100.0).sin();
+                worst = worst.max((v - want).abs());
+            }
+            println!("{hz} Hz: worst error {worst:.5}");
+            assert!(worst < if hz > 15000.0 { 0.06 } else { 0.01 }, "{hz} Hz error {worst}");
+        }
+    }
 }

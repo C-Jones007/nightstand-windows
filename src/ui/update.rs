@@ -28,8 +28,10 @@ fn show_later(w: &Weak<AppWindow>) {
         match u.offer.get() {
             Some(r) => {
                 us.set_version(r.version.clone().into());
-                let ch: Vec<SharedString> = r.changes.iter().take(5).map(|c| c.as_str().into()).collect();
-                us.set_changes(ModelRc::new(VecModel::from(ch)));
+                let list = |v: &[String]| ModelRc::new(VecModel::from(v.iter().map(|c| SharedString::from(c.as_str())).collect::<Vec<_>>()));
+                us.set_features(list(&r.features));
+                us.set_fixes(list(&r.fixes));
+                us.set_installed(crate::core::updates::installed_version().into());
                 let prog = u.progress.get();
                 us.set_busy(prog.is_some());
                 us.set_status(match prog {

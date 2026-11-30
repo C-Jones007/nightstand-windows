@@ -130,6 +130,7 @@ impl Prefs {
     // 0 = only my songs, 1 = some similar songs, 2 = lots of similar songs.
     l_pref!(similar_level, set_similar_level, "similar", 1);
     b_pref!(leveler, set_leveler, "leveler", true);
+    s_pref!(equalizer, set_equalizer, "eq", "");
     b_pref!(offline_enabled, set_offline_enabled, "offline", true);
     // Keep playing in the tray after the window is closed.
     b_pref!(play_after_close, set_play_after_close, "play_after_close", true);

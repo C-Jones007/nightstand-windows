@@ -632,9 +632,14 @@ export component AppWindow inherits Window {
         x: root.width - self.width - 14px;
         y: 60px;
     }
+    // The update popup, in the middle over a dimmed page (not over the big clock at night).
+    if UpdateState.shown && !big-on: Rectangle {
+        background: #0008;
+        TouchArea { }
+    }
     if UpdateState.shown && !big-on: UpdateCard {
-        x: root.width - self.width - 18px;
-        y: root.height - self.height - 18px;
+        x: (root.width - self.width) / 2;
+        y: max(12px, (root.height - self.height) / 2);
     }
     if PartyState.mode != 0: PartyView { }
     if clock-menu-open: TouchArea {
