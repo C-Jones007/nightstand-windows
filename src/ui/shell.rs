@@ -246,12 +246,21 @@ pub fn window_shown() -> bool {
     unsafe { IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() }
 }
 
+/// Puts the screen-scale fix on the main window.
+pub fn hook_window() {
+    match hwnd() {
+        Some(h) => super::dpifix::install(h),
+        None => crate::core::log::w("DpiFix", "main window not found"),
+    }
+}
+
 pub fn show_window(ui: &AppWindow) {
     let first = !ui.window().is_visible() && !BOUNDS_DONE.with(|b| b.replace(true));
     let _ = ui.show();
     if first {
         restore_bounds(ui);
     }
+    hook_window();
     if let Some(h) = hwnd() {
         use windows::Win32::UI::WindowsAndMessaging::{IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE};
         unsafe {

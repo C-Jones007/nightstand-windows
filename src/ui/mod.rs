@@ -13,6 +13,7 @@ mod worker;
 pub mod shell;
 mod edge_signin;
 mod equalizer;
+mod dpifix;
 mod signin;
 pub mod taskbar;
 
@@ -146,6 +147,8 @@ pub fn run(start: String) -> Result<(), slint::PlatformError> {
     if start != "--tray" {
         ui.show()?;
         shell::restore_bounds(&ui);
+        // The window itself is made once the event loop runs.
+        slint::Timer::single_shot(std::time::Duration::from_millis(800), shell::hook_window);
     }
     // A start-up command (like --skin:AMP) runs once the window is up.
     if start != "--tray" && start != "--show" {

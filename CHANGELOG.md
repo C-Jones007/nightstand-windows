@@ -3,6 +3,12 @@
 All changes to Nightstand Player for Windows, newest first. Downloads are on the
 [releases page](https://github.com/C-Jones007/nightstand-windows/releases).
 
+## 1.2.3 (1 December 2026)
+
+### Fixed
+- Moving the window to a screen with different scaling (for example from a 125% laptop screen to a
+  100% monitor) no longer leaves it stuck half on each screen, growing over and over
+
 ## 1.2.2 (30 November 2026)
 
 ### New
