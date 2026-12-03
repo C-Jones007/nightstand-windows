@@ -5,7 +5,7 @@ use crate::audio::player::player;
 use crate::core::engine::engine;
 use crate::core::schedules::{describe, schedules, NightMode, Schedule};
 use crate::core::{startup, updates::{installed_version, updates}};
-use crate::{AppWindow, NightView, ScheduleView, SettingsState, SwatchView};
+use crate::{AppWindow, NightView, OfflineListView, ScheduleView, SettingsState, SwatchView};
 use slint::{ComponentHandle, ModelRc, VecModel, Weak};
 use std::sync::OnceLock;
 
@@ -26,6 +26,10 @@ pub fn refresh_later() {
             refresh(&ui);
         }
     });
+}
+
+fn hours_label(h: i64) -> String {
+    if h == 1 { "1 hour".into() } else { format!("{h} hours") }
 }
 
 fn swatch(key: &str, label: &str, info: &str, p: &Palette, selected: bool) -> SwatchView {
@@ -93,11 +97,31 @@ pub fn refresh(ui: &AppWindow) {
     } else if o.busy {
         format!("{} songs ready ({} min) · {}", o.songs, o.minutes, o.note)
     } else if o.songs == 0 {
-        "Will download about 1 h 45 min of your liked songs.".to_string()
+        format!("Will download about {} of your liked songs.", hours_label(e.prefs.offline_hours()))
     } else {
-        format!("{} songs ready offline ({} h {} min).", o.songs, o.minutes / 60, o.minutes % 60)
+        format!("{} songs ready offline ({} h {} min, {} MB).", o.songs, o.minutes / 60, o.minutes % 60, o.megabytes)
     }
     .into());
+    st.set_offline_hours(hours_label(e.prefs.offline_hours()).into());
+    st.set_offline_hour_options(ModelRc::new(VecModel::from(crate::core::offline::HOURS.iter().map(|h| slint::SharedString::from(hours_label(*h))).collect::<Vec<_>>())));
+    let chosen = crate::core::offline::chosen_lists();
+    let lists: Vec<OfflineListView> = e
+        .playlists
+        .get()
+        .iter()
+        .filter(|p| !p.id.starts_with("genre:"))
+        .map(|p| {
+            let on = chosen.contains(&p.id);
+            let info = match (on, o.lists.get(&p.id)) {
+                (true, Some((have, all))) if have >= all => format!("All {all} songs downloaded"),
+                (true, Some((have, all))) => format!("{have} of {all} songs downloaded"),
+                (true, None) => "Waiting to download".to_string(),
+                _ => String::new(),
+            };
+            OfflineListView { id: p.id.clone().into(), name: p.name.clone().into(), info: info.into(), on }
+        })
+        .collect();
+    st.set_offline_lists(ModelRc::new(VecModel::from(lists)));
     let use_24h = e.prefs.use_24h();
     st.set_use_24h(use_24h);
 
@@ -228,6 +252,16 @@ pub fn wire(ui: &AppWindow) {
     // Only opens Windows' taskbar settings page; the user changes Widgets there.
     st.on_open_taskbar_settings(|| {
         let _ = std::process::Command::new("explorer").arg("ms-settings:taskbar").spawn();
+        refresh_later();
+    });
+    st.on_set_offline_hours(|v| {
+        let h = crate::core::offline::HOURS.iter().copied().find(|h| hours_label(*h) == v.as_str()).unwrap_or(2);
+        engine().prefs.set_offline_hours(h);
+        crate::core::offline::refresh_soon();
+        refresh_later();
+    });
+    st.on_set_offline_list(|id, on| {
+        crate::core::offline::choose_list(&id, on);
         refresh_later();
     });
     st.on_set_offline(|v| {

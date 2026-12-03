@@ -3,6 +3,14 @@
 All changes to Nightstand Player for Windows, newest first. Downloads are on the
 [releases page](https://github.com/C-Jones007/nightstand-windows/releases).
 
+## 1.2.4 (3 December 2026)
+
+### New
+- Offline music: choose how much of your liked songs to download (1, 2, 4, 6 or 10 hours)
+- Offline music: pick synced playlists to download whole; they are kept (not replaced each week),
+  new songs added to them are downloaded too, and without internet a playlist plays its saved songs
+- Redeemed themes can show their own picture behind the clock (wide and tall versions)
+
 ## 1.2.3 (1 December 2026)
 
 ### Fixed

@@ -326,7 +326,16 @@ impl Engine {
     /// The playlist's songs, shuffled, ready for the player. Blocks.
     pub fn playlist_queue(self: &Arc<Self>, p: &Playlist) -> Vec<Track> {
         let ready = self.next_shuffle.lock().unwrap().remove(&p.id);
-        let order = ready.unwrap_or_else(|| shuffled(&self.playlist_tracks(p)));
+        let mut order = ready.unwrap_or_else(|| shuffled(&self.playlist_tracks(p)));
+        // With no internet, only the songs saved on this PC can play.
+        if !is_online() {
+            if let Some(off) = self.offline.get() {
+                let saved: Vec<Track> = order.iter().filter(|t| off.local_file(&t.id()).is_some()).cloned().collect();
+                if !saved.is_empty() {
+                    order = saved;
+                }
+            }
+        }
         let (me, p) = (self.clone(), p.clone());
         spawn(move || me.prefetch_playlist(&p));
         order

@@ -138,6 +138,46 @@ fn make_loop(key: String, base: &Arc<Pixmap>, scene: Scene, which: usize) -> Mak
     Making { key, rx, stop }
 }
 
+thread_local! {
+    /// A redeemed theme's own clock pictures (theme id, wide, tall), decoded once.
+    static THEME_PICS: RefCell<Option<(String, Option<Arc<Pixmap>>, Option<Arc<Pixmap>>)>> = const { RefCell::new(None) };
+}
+
+/// The active redeemed theme's clock picture for an area of this size (the tall one for areas
+/// taller than wide, when the theme has one), if the theme has a picture.
+fn theme_picture(w: u32, h: u32) -> Option<Arc<Pixmap>> {
+    use crate::core::extras::{extras, image_bytes};
+    let theme = engine().theme.get();
+    let id = theme.strip_prefix("x:")?.to_string();
+    THEME_PICS.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.as_ref().map_or(true, |x| x.0 != id) {
+            let item = extras().theme(&id);
+            let clock = item.as_ref().and_then(|i| i.json.get("clock").cloned());
+            let load = |k: &str| {
+                let src = clock.as_ref()?.get(k)?.as_str()?.to_string();
+                // Pictures from the web are not fetched here (the clock must not wait).
+                if src.starts_with("http") {
+                    return None;
+                }
+                image_bytes(&engine().http, Some(&src)).and_then(|b| super::skins::decode_pixmap(&b, 1600)).map(Arc::new)
+            };
+            *c = Some((id.clone(), load("image"), load("imageTall")));
+        }
+        let (_, wide, tall) = c.as_ref()?;
+        if h > w { tall.clone().or_else(|| wide.clone()) } else { wide.clone().or_else(|| tall.clone()) }
+    })
+}
+
+/// Fills the area with the picture, scaled to cover it and centred (edges cut off as needed).
+fn cover(dst: &mut Pixmap, src: &Pixmap) {
+    let (dw, dh, sw, sh) = (dst.width() as f32, dst.height() as f32, src.width() as f32, src.height() as f32);
+    let k = (dw / sw).max(dh / sh);
+    let (x, y) = ((dw - sw * k) / 2.0, (dh - sh * k) / 2.0);
+    let paint = tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() };
+    dst.draw_pixmap(0, 0, src.as_ref(), &paint, tiny_skia::Transform::from_row(k, 0.0, 0.0, k, x, y), None);
+}
+
 fn palette() -> (Scene, look::Palette) {
     let e = engine();
     cd::clock_palette(&e.clock_scene.get(), &look::named(&e.theme.get()))
@@ -416,11 +456,15 @@ fn tick(weak: &Weak<AppWindow>) {
             // loop of frames in the background and then just played back (not while party mode
             // covers the big one).
             let (w, h) = s.sizes[which];
-            let key = format!("{w}x{h}|{}|{:?}", pal.name, scene);
+            let picture = theme_picture(w, h);
+            let key = format!("{w}x{h}|{}|{:?}|{}", pal.name, scene, picture.as_ref().map_or(String::new(), |p| format!("{}x{}", p.width(), p.height())));
             let mut fresh = motion_changed;
             if w > 0 && h > 0 && s.keys[which] != key {
                 if let Some(mut pix) = Pixmap::new(w, h) {
-                    cd::draw_scene(&mut pix, scene, &pal, which == 0);
+                    match &picture {
+                        Some(p) => cover(&mut pix, p),
+                        None => cd::draw_scene(&mut pix, scene, &pal, which == 0),
+                    }
                     s.scene_base[bi] = Some(Arc::new(pix));
                     fresh = true;
                 }
@@ -428,7 +472,7 @@ fn tick(weak: &Weak<AppWindow>) {
                 s.loops[bi] = None;
                 s.making[bi] = None;
             }
-            let moves = cd::scene_moves(scene) && s.keys[which] == key && motion != 2;
+            let moves = picture.is_none() && cd::scene_moves(scene) && s.keys[which] == key && motion != 2;
             let covered = which == 2 && party_on;
             if moves && motion == 0 && !covered && s.loops[bi].is_none() && s.making[bi].as_ref().map_or(true, |m| m.key != key) {
                 if let Some(base) = s.scene_base[bi].as_ref() {

@@ -15,7 +15,7 @@ What changed in each version: [CHANGELOG.md](CHANGELOG.md).
 - Equalizer: 10 bands with presets and a response curve; advanced studio controls (preamp, Q, bass
   and treble cut, stereo width, balance, clip guard)
 - Follows Windows' default output (Bluetooth, aux, speakers) by itself
-- Offline music: download your liked songs
+- Offline music: 1 to 10 hours of your liked songs, plus whole playlists you pick
 - Media keys and the Windows media controls
 
 **Clock and looks**
@@ -38,7 +38,7 @@ What changed in each version: [CHANGELOG.md](CHANGELOG.md).
 
 - Rust (GNU toolchain) with the MinGW `dlltool`; see `env.sh` for the paths used here.
 - `cargo build --release`
-- Install package: `tools\pack.ps1 -Version 1.2.3.0 -Sign` makes `out\NightstandPlayer.msix`.
+- Install package: `tools\pack.ps1 -Version 1.2.4.0 -Sign` makes `out\NightstandPlayer.msix`.
 
 Bug-report links are read from a local file at build time and are not part of this repository.
 

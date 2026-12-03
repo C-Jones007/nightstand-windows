@@ -21,6 +21,13 @@ export struct NightView {
     fade: string,
 }
 
+export struct OfflineListView {
+    id: string,
+    name: string,
+    info: string,
+    on: bool,
+}
+
 export struct SwatchView {
     key: string,
     label: string,
@@ -50,6 +57,9 @@ export global SettingsState {
     in property <bool> use-24h;
     in property <bool> offline-on;
     in property <string> offline-text;
+    in property <string> offline-hours;
+    in property <[string]> offline-hour-options;
+    in property <[OfflineListView]> offline-lists;
     in property <ScheduleView> sleep;
     in property <ScheduleView> alarm;
     in property <string> sleep-summary;
@@ -75,6 +85,8 @@ export global SettingsState {
     callback open-taskbar-settings();
     callback set-24h(bool);
     callback set-offline(bool);
+    callback set-offline-hours(string);
+    callback set-offline-list(string, bool);
     // alarm?, what ("on", "hour", "minute", "day", "fade", "playlist"), value (on/off, step or day index)
     callback schedule(bool, string, int);
     // what ("on", "start", "end", "level", "fade"), value
@@ -918,7 +930,25 @@ export component SettingsPage inherits Rectangle {
                     font-size: 14px;
                     wrap: word-wrap;
                 }
-                Info { text: "Keeps about 1.5–2 hours of your liked songs on this computer and plays them when there's no internet. A new set is picked every week and last week's songs are deleted (about 130 MB)."; }
+                Info { text: "Keeps your liked songs on this computer and plays them when there's no internet. A new set is picked every week and last week's songs are deleted. One hour is about 60–70 MB."; }
+                if SettingsState.offline-on: VerticalLayout {
+                    spacing: 8px;
+                    Info { text: "How much of your liked songs to download"; font-size: 12px; }
+                    Dropdown {
+                        value: SettingsState.offline-hours;
+                        options: SettingsState.offline-hour-options;
+                        picked(v) => { SettingsState.set-offline-hours(v); }
+                    }
+                    Big { text: "Playlists to download"; }
+                    Info { text: "Picked playlists are downloaded whole and kept (not replaced each week). New songs added to them are downloaded too. Without internet, a playlist plays its downloaded songs."; }
+                    if SettingsState.offline-lists.length == 0: Info { text: "No synced playlists yet. Sign in and sync first."; }
+                    for l in SettingsState.offline-lists: ToggleRow {
+                        label: l.name;
+                        info: l.info;
+                        on: l.on;
+                        toggled(v) => { SettingsState.set-offline-list(l.id, v); }
+                    }
+                }
 
                 // ---- Colours
                 SectionTitle { text: "COLOURS"; }

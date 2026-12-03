@@ -132,6 +132,10 @@ impl Prefs {
     b_pref!(leveler, set_leveler, "leveler", true);
     s_pref!(equalizer, set_equalizer, "eq", "");
     b_pref!(offline_enabled, set_offline_enabled, "offline", true);
+    // How many hours of liked songs to keep offline (1, 2, 4, 6 or 10).
+    l_pref!(offline_hours, set_offline_hours, "offline_hours", 2);
+    // Playlists kept offline (ids, one per line).
+    s_pref!(offline_playlists, set_offline_playlists, "offline_playlists", "");
     // Keep playing in the tray after the window is closed.
     b_pref!(play_after_close, set_play_after_close, "play_after_close", true);
     b_pref!(start_with_windows, set_start_with_windows, "start_with_windows", false);
