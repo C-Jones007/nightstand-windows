@@ -81,6 +81,7 @@ pub fn refresh(ui: &AppWindow) {
     st.set_status(e.status.get().into());
     st.set_syncing(e.syncing.get());
     st.set_similar(e.prefs.similar_level() as i32);
+    st.set_like_target(match e.prefs.like_target().as_str() { "youtube" => 1, "spotify" => 2, "both" => 3, _ => 0 });
     st.set_clock_motion(e.prefs.clock_motion() as i32);
     st.set_leveler(e.leveler.get());
     st.set_crossfade(e.prefs.crossfade_sec() as i32);
@@ -122,6 +123,13 @@ pub fn refresh(ui: &AppWindow) {
         })
         .collect();
     st.set_offline_lists(ModelRc::new(VecModel::from(lists)));
+    let store = crate::core::offline::offline();
+    let d = store.dir();
+    st.set_offline_dir(d.display().to_string().into());
+    st.set_offline_dir_default(d == crate::core::offline::default_dir());
+    let c = store.copying.get();
+    st.set_offline_copying(c.ends_with('…'));
+    st.set_offline_copy(c.into());
     let use_24h = e.prefs.use_24h();
     st.set_use_24h(use_24h);
 
@@ -225,6 +233,10 @@ pub fn wire(ui: &AppWindow) {
         engine().prefs.set_clock_motion(i as i64);
         refresh_later();
     });
+    st.on_set_like_target(|i| {
+        engine().prefs.set_like_target(["auto", "youtube", "spotify", "both"][i.clamp(0, 3) as usize]);
+        refresh_later();
+    });
     st.on_set_similar(|i| {
         engine().prefs.set_similar_level(i as i64);
         refresh_later();
@@ -259,6 +271,30 @@ pub fn wire(ui: &AppWindow) {
         engine().prefs.set_offline_hours(h);
         crate::core::offline::refresh_soon();
         refresh_later();
+    });
+    st.on_offline_change_dir(|| {
+        let store = crate::core::offline::offline();
+        if let Some(p) = crate::core::bugreports::pick_folder("Where to save downloaded songs", &store.dir()) {
+            std::thread::spawn(move || crate::core::offline::offline().move_to(p));
+        }
+    });
+    st.on_offline_default_dir(|| {
+        std::thread::spawn(|| crate::core::offline::offline().move_to(crate::core::offline::default_dir()));
+    });
+    st.on_offline_open_dir(|| {
+        let d = crate::core::offline::offline().dir();
+        let _ = std::fs::create_dir_all(&d);
+        let _ = std::process::Command::new("explorer").arg(d).spawn();
+    });
+    st.on_offline_copy_to(|| {
+        let start = crate::core::offline::offline().dir();
+        if let Some(p) = crate::core::bugreports::pick_folder("Copy the downloaded songs to…", &start) {
+            if p == start {
+                crate::core::offline::offline().copying.set("That's the download folder. Pick another folder.".into());
+                return;
+            }
+            std::thread::spawn(move || crate::core::offline::offline().copy_to(p));
+        }
     });
     st.on_set_offline_list(|id, on| {
         crate::core::offline::choose_list(&id, on);
@@ -351,6 +387,7 @@ pub fn wire(ui: &AppWindow) {
     e.playlists.on_change(|_| refresh_later());
     e.theme.on_change(|_| refresh_later());
     crate::core::offline::offline().state.on_change(|_| refresh_later());
+    crate::core::offline::offline().copying.on_change(|_| refresh_later());
     schedules().sleep.on_change(|_| refresh_later());
     schedules().alarm.on_change(|_| refresh_later());
     refresh(ui);

@@ -109,13 +109,24 @@ pub struct SearchResult {
     pub art: Option<String>,
     pub track: Option<Track>,
     pub browse_id: Option<String>,
+    /// Songs: the album, and the length and/or plays ("3:19 • 44M plays"), when known.
+    pub album: String,
+    pub meta: String,
 }
 
 #[derive(Clone, Debug)]
 pub struct ArtistPage {
     pub name: String,
     pub art: Option<String>,
+    /// The wide picture across the top of the artist's page.
+    pub banner: Option<String>,
+    /// About the artist (from YouTube Music, often from Wikipedia).
+    pub about: String,
+    /// "1.2M monthly audience" or the subscriber count.
+    pub audience: String,
     pub songs: Vec<Track>,
+    /// For each top song: (plays, album).
+    pub song_info: Vec<(String, String)>,
     pub albums: Vec<SearchResult>,
 }
 

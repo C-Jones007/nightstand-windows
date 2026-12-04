@@ -395,8 +395,19 @@ impl YtMusic {
         let h = hdr.and_then(|h| h.get("musicImmersiveHeaderRenderer").or_else(|| h.get("musicVisualHeaderRenderer")));
         let name = runs(h.and_then(|h| h.get("title")));
         let art = thumb(h.and_then(|h| h.get("thumbnail"))).or_else(|| thumb(h.and_then(|h| h.get("foregroundThumbnail"))));
+        // The immersive header's picture is wide: keep it at its biggest size, uncropped.
+        let banner = hdr.and_then(|h| h.get("musicImmersiveHeaderRenderer")).and_then(|h| find_array(h.get("thumbnail")?, "thumbnails")).and_then(|a| a.last()).map(|t| j::s(t, "url")).filter(|u| !u.is_empty());
+        let about = runs(h.and_then(|h| h.get("description"))).trim().to_string();
+        let mut audience = runs(h.and_then(|h| h.get("monthlyListenerCount")));
+        if audience.is_empty() {
+            audience = runs(h.and_then(|h| j::path(h, &["subscriptionButton", "subscribeButtonRenderer", "subscriberCountText"])));
+            if !audience.is_empty() {
+                audience = format!("{audience} subscribers");
+            }
+        }
         let sections = section_list(&res)?;
         let mut songs = vec![];
+        let mut song_info = vec![];
         let mut albums = vec![];
         for s in sections {
             if songs.is_empty() {
@@ -408,6 +419,8 @@ impl YtMusic {
                                 t.artist = name.clone();
                             }
                             songs.push(t);
+                            let r = &row["musicResponsiveListItemRenderer"];
+                            song_info.push((col(r, 2), col(r, 3)));
                         }
                     }
                 }
@@ -431,12 +444,14 @@ impl YtMusic {
                             art: thumb(r.get("thumbnailRenderer")),
                             track: None,
                             browse_id: Some(id),
+                            album: String::new(),
+                            meta: String::new(),
                         });
                     }
                 }
             }
         }
-        Some(ArtistPage { name, art, songs, albums })
+        Some(ArtistPage { name, art, banner, about, audience, songs, song_info, albums })
     }
 
     /// An album's songs, in order.
@@ -633,7 +648,7 @@ fn card_result(card: &Value) -> Option<SearchResult> {
             "MUSIC_PAGE_TYPE_ALBUM" => ResultKind::Album,
             _ => return None,
         };
-        return Some(SearchResult { kind, title, subtitle, art, track: None, browse_id: Some(j::s(b, "browseId")) });
+        return Some(SearchResult { kind, title, subtitle, art, track: None, browse_id: Some(j::s(b, "browseId")), album: String::new(), meta: String::new() });
     }
     let vid = nav.get("watchEndpoint").map(|w| j::s(w, "videoId")).unwrap_or_default();
     if vid.is_empty() {
@@ -643,7 +658,8 @@ fn card_result(card: &Value) -> Option<SearchResult> {
     let artist = if parts.len() > 1 { parts[1] } else { parts[0] };
     let mut t = Track::new(&title, artist, art.clone(), Some(vid), None, Source::Search);
     t.is_video = parts[0] == "Video" || YtMusic::is_video_type(card);
-    Some(SearchResult { kind: ResultKind::Song, title, subtitle, art, track: Some(t), browse_id: None })
+    let (album, meta) = song_cols(&parts[if parts.len() > 1 { 2.min(parts.len()) } else { 1 }..], "");
+    Some(SearchResult { kind: ResultKind::Song, title, subtitle, art, track: Some(t), browse_id: None, album, meta })
 }
 
 fn row_result(row: &Value, card_artist: Option<&str>) -> Option<SearchResult> {
@@ -663,7 +679,7 @@ fn row_result(row: &Value, card_artist: Option<&str>) -> Option<SearchResult> {
             "MUSIC_PAGE_TYPE_ALBUM" => ResultKind::Album,
             _ => return None,
         };
-        return Some(SearchResult { kind, title, subtitle: sub.clone(), art, track: None, browse_id: id });
+        return Some(SearchResult { kind, title, subtitle: sub.clone(), art, track: None, browse_id: id, album: String::new(), meta: String::new() });
     }
     if matches!(kind_text, "Episode" | "Podcast" | "Playlist" | "Profile" | "Station") {
         return None;
@@ -684,7 +700,37 @@ fn row_result(row: &Value, card_artist: Option<&str>) -> Option<SearchResult> {
     let mut t = Track::new(&title, artist, art.clone(), Some(vid), None, Source::Search);
     t.is_video = kind_text == "Video" || YtMusic::is_video_type(row);
     let subtitle = [if typed { kind_text } else { "Song" }, artist].iter().filter(|x| !x.trim().is_empty()).cloned().collect::<Vec<_>>().join(" • ");
-    Some(SearchResult { kind: ResultKind::Song, title, subtitle, art, track: Some(t), browse_id: None })
+    // What follows the artist: album and length; a third column may hold the plays.
+    // (When the artist came from the card, the artist slot held the length: keep it.)
+    let mut rest: Vec<&str> = parts[(if typed { 2 } else { 1 }).min(parts.len())..].to_vec();
+    if DURATION.is_match(listed) {
+        rest.insert(0, listed);
+    }
+    let (album, meta) = song_cols(&rest, &col(row, 2));
+    Some(SearchResult { kind: ResultKind::Song, title, subtitle, art, track: Some(t), browse_id: None, album, meta })
+}
+
+/// Splits what follows a song's artist ("Album • 3:19") into the album and the length, adding
+/// the plays when YouTube Music gives them.
+fn song_cols(rest: &[&str], plays: &str) -> (String, String) {
+    let mut album = String::new();
+    let mut meta = vec![];
+    for p in rest {
+        let p = p.trim();
+        if p.is_empty() {
+            continue;
+        }
+        if DURATION.is_match(p) || p.ends_with("plays") || p.ends_with("views") {
+            meta.push(p.to_string());
+        } else if album.is_empty() {
+            album = p.to_string();
+        }
+    }
+    let plays = plays.trim();
+    if !plays.is_empty() && (plays.ends_with("plays") || plays.ends_with("views")) && !meta.iter().any(|m| m == plays) {
+        meta.push(plays.to_string());
+    }
+    (album, meta.join(" • "))
 }
 
 fn section_list(res: &Value) -> Option<&Vec<Value>> {

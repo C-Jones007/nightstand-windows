@@ -206,6 +206,9 @@ export component AppWindow inherits Window {
     in property <string> search-page-info;
     in property <image> search-page-art;
     in property <bool> search-page-round;
+    in property <image> search-page-banner;
+    in property <string> search-page-about;
+    in property <string> search-page-audience;
     in-out property <string> search-query;
     callback search-typed(string);
     callback search-open(int);
@@ -446,6 +449,9 @@ export component AppWindow inherits Window {
                     page-info: search-page-info;
                     page-art: search-page-art;
                     page-round: search-page-round;
+                    page-banner: search-page-banner;
+                    page-about: search-page-about;
+                    page-audience: search-page-audience;
                     query <=> search-query;
                     typed(q) => { search-typed(q); }
                     open(i) => { search-open(i); }
@@ -464,157 +470,163 @@ export component AppWindow inherits Window {
                 height: 1px;
                 background: Theme.muted.with-alpha(0.15);
             }
+            // Left: the song, against the left edge.
             HorizontalLayout {
-                padding-left: 14px;
-                padding-right: 14px;
+                x: 14px;
+                y: 0;
+                height: parent.height;
+                width: min(320px, (parent.width - 28px) / 3);
                 spacing: 12px;
-                // Left: song
-                HorizontalLayout {
-                    width: 300px;
-                    spacing: 12px;
-                    alignment: start;
-                    VerticalLayout {
-                        alignment: center;
-                        Cover {
-                            art: root.art;
-                            size: 56px;
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        max-width: 190px;
-                        Text {
-                            text: song-title;
-                            color: Theme.text;
-                            font-size: 14px;
-                            font-weight: 600;
-                            overflow: elide;
-                        }
-                        Text {
-                            text: song-artist;
-                            color: Theme.muted;
-                            font-size: 12.5px;
-                            overflow: elide;
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        RoundButton {
-                            icon: liked ? Icons.heart-fill : Icons.heart;
-                            fg: liked ? Theme.accent : Theme.muted;
-                            clicked => { toggle-like(); }
-                        }
-                    }
-                }
-                // Middle: controls and seek
+                alignment: start;
                 VerticalLayout {
-                    horizontal-stretch: 1;
                     alignment: center;
-                    spacing: 2px;
-                    HorizontalLayout {
-                        alignment: center;
-                        spacing: 8px;
-                        RoundButton {
-                            icon: Icons.shuffle;
-                            fg: Theme.muted;
-                            clicked => { shuffle(); }
-                        }
-                        RoundButton {
-                            icon: Icons.prev;
-                            clicked => { prev(); }
-                        }
-                        RoundButton {
-                            icon: playing ? Icons.pause : Icons.play;
-                            size: 44px;
-                            filled: true;
-                            clicked => { play-pause(); }
-                        }
-                        RoundButton {
-                            icon: Icons.next;
-                            clicked => { next(); }
-                        }
-                        RoundButton {
-                            icon: Icons.repeat-one;
-                            fg: repeat-one ? Theme.accent : Theme.muted;
-                            clicked => { toggle-repeat(); }
-                        }
+                    Cover {
+                        art: root.art;
+                        size: 56px;
                     }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        max-width: 640px;
-                        alignment: stretch;
-                        Text {
-                            text: pos-text;
-                            color: Theme.muted;
-                            font-size: 11.5px;
-                            width: 40px;
-                            horizontal-alignment: right;
-                            vertical-alignment: center;
-                        }
-                        Bar {
-                            horizontal-stretch: 1;
-                            shown: progress;
-                            released(v) => { seek(v); }
-                        }
-                        Text {
-                            text: dur-text;
-                            color: Theme.muted;
-                            font-size: 11.5px;
-                            width: 40px;
-                            vertical-alignment: center;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    min-width: 40px;
+                    Text {
+                        text: song-title;
+                        color: Theme.text;
+                        font-size: 14px;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: song-artist;
+                        color: Theme.muted;
+                        font-size: 12.5px;
+                        overflow: elide;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    RoundButton {
+                        icon: liked ? Icons.heart-fill : Icons.heart;
+                        fg: liked ? Theme.accent : Theme.muted;
+                        clicked => { toggle-like(); }
+                    }
+                }
+            }
+            // Middle: controls and seek, in the exact middle of the window.
+            VerticalLayout {
+                width: min(640px, parent.width - 2 * min(320px, (parent.width - 28px) / 3) - 56px);
+                x: (parent.width - self.width) / 2;
+                y: 0;
+                height: parent.height;
+                alignment: center;
+                spacing: 2px;
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 8px;
+                    RoundButton {
+                        icon: Icons.shuffle;
+                        fg: Theme.muted;
+                        clicked => { shuffle(); }
+                    }
+                    RoundButton {
+                        icon: Icons.prev;
+                        clicked => { prev(); }
+                    }
+                    RoundButton {
+                        icon: playing ? Icons.pause : Icons.play;
+                        size: 44px;
+                        filled: true;
+                        clicked => { play-pause(); }
+                    }
+                    RoundButton {
+                        icon: Icons.next;
+                        clicked => { next(); }
+                    }
+                    RoundButton {
+                        icon: Icons.repeat-one;
+                        fg: repeat-one ? Theme.accent : Theme.muted;
+                        clicked => { toggle-repeat(); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: pos-text;
+                        color: Theme.muted;
+                        font-size: 11.5px;
+                        width: 40px;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                    Bar {
+                        horizontal-stretch: 1;
+                        shown: progress;
+                        released(v) => { seek(v); }
+                    }
+                    Text {
+                        text: dur-text;
+                        color: Theme.muted;
+                        font-size: 11.5px;
+                        width: 40px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            // Right: playlists, volume, full screen, against the right edge.
+            HorizontalLayout {
+                width: self.preferred-width;
+                x: parent.width - self.width - 14px;
+                y: 0;
+                height: parent.height;
+                spacing: 6px;
+                VerticalLayout {
+                    alignment: center;
+                    list-btn := RoundButton {
+                        icon: Icons.list;
+                        clicked => {
+                            menu-from-bar = true;
+                            menu-at = list-btn.absolute-position.x + list-btn.width / 2;
+                            open-menu();
                         }
                     }
                 }
-                // Right: playlists, volume, full screen
-                HorizontalLayout {
-                    width: 300px;
-                    alignment: end;
-                    spacing: 6px;
-                    VerticalLayout {
-                        alignment: center;
-                        RoundButton {
-                            icon: Icons.list;
-                            clicked => {
-                                menu-from-bar = true;
-                                open-menu();
-                            }
-                        }
+                VerticalLayout {
+                    alignment: center;
+                    RoundButton {
+                        icon: muted ? Icons.mute : Icons.volume;
+                        fg: Theme.muted;
+                        clicked => { toggle-mute(); }
                     }
-                    VerticalLayout {
-                        alignment: center;
-                        RoundButton {
-                            icon: muted ? Icons.mute : Icons.volume;
-                            fg: Theme.muted;
-                            clicked => { toggle-mute(); }
-                        }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Bar {
+                        width: 110px;
+                        value <=> volume;
+                        moved(v) => { set-volume(v); }
+                        released(v) => { set-volume(v); }
                     }
-                    VerticalLayout {
-                        alignment: center;
-                        Bar {
-                            width: 110px;
-                            value <=> volume;
-                            moved(v) => { set-volume(v); }
-                            released(v) => { set-volume(v); }
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        RoundButton {
-                            icon: Icons.full-screen;
-                            clicked => { big-clock(true); }
-                        }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    RoundButton {
+                        icon: Icons.full-screen;
+                        clicked => { big-clock(true); }
                     }
                 }
             }
         }
     }
 
+    // Where the bar's playlist button is (its middle), for placing the menu.
+    property <length> menu-at;
     // Click outside closes the playlist menu.
     if menu-open: TouchArea {
         clicked => { menu-open = false; }
     }
     if menu-open: PlaylistMenu {
-        x: menu-from-bar ? root.width - self.width - 20px : 90px;
+        // From the bar: opens right above the button that was clicked.
+        x: menu-from-bar ? max(8px, min(root.width - self.width - 8px, menu-at - self.width / 2)) : 90px;
         y: menu-from-bar ? root.height - 84px - self.height - 6px : 10px;
         height: min(540px, root.height - 120px);
         rows: playlist-rows;

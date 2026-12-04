@@ -178,6 +178,30 @@ fn os_description() -> String {
     }
 }
 
+/// Lets the user pick a folder (the Windows folder dialog). Blocks; call on the UI thread.
+pub fn pick_folder(title: &str, start: &Path) -> Option<PathBuf> {
+    use windows::core::{HSTRING, PWSTR};
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+    use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, SIGDN_FILESYSPATH};
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let opts = d.GetOptions().ok()?;
+        d.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).ok()?;
+        let _ = d.SetTitle(&HSTRING::from(title));
+        if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(start.as_os_str()), None) {
+            let _ = d.SetFolder(&item);
+        }
+        // Owned by the app window (the one just clicked), so it opens on top of it.
+        let owner = windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow();
+        d.Show(Some(owner)).ok()?;
+        let p: PWSTR = d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s.map(PathBuf::from)
+    }
+}
+
 /// Lets the user pick up to 4 pictures (the Windows open dialog). Blocks; call on the UI thread.
 pub fn pick_pictures() -> Vec<PathBuf> {
     use windows::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OFN_ALLOWMULTISELECT, OFN_EXPLORER, OFN_FILEMUSTEXIST, OPENFILENAMEW};

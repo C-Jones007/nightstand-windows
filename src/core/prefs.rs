@@ -131,9 +131,13 @@ impl Prefs {
     l_pref!(similar_level, set_similar_level, "similar", 1);
     b_pref!(leveler, set_leveler, "leveler", true);
     s_pref!(equalizer, set_equalizer, "eq", "");
+    // Where new likes are saved: "auto" (the service the song came from), "youtube", "spotify" or "both".
+    s_pref!(like_target, set_like_target, "like_target", "auto");
     b_pref!(offline_enabled, set_offline_enabled, "offline", true);
     // How many hours of liked songs to keep offline (1, 2, 4, 6 or 10).
     l_pref!(offline_hours, set_offline_hours, "offline_hours", 2);
+    // The folder downloaded songs are saved in ("" = the default, Music\Nightstand).
+    s_pref!(offline_dir, set_offline_dir, "offline_dir", "");
     // Playlists kept offline (ids, one per line).
     s_pref!(offline_playlists, set_offline_playlists, "offline_playlists", "");
     // Keep playing in the tray after the window is closed.

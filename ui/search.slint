@@ -12,6 +12,10 @@ export struct SearchRow {
     round: bool,
     big: bool,
     lead: string,
+    // Wide windows: songs show as columns (artist, album, length / plays) like YouTube Music.
+    col2: string,
+    col3: string,
+    col4: string,
 }
 
 export component SearchPage inherits Rectangle {
@@ -23,6 +27,12 @@ export component SearchPage inherits Rectangle {
     in property <string> page-info;
     in property <image> page-art;
     in property <bool> page-round;
+    // Artist pages: the wide banner, a little about the artist, and the monthly audience.
+    in property <image> page-banner;
+    in property <string> page-about;
+    in property <string> page-audience;
+    // Room for the song columns.
+    property <bool> wide: root.width >= 820px;
     in-out property <string> query;
     callback typed(string);
     callback open(int);
@@ -84,7 +94,87 @@ export component SearchPage inherits Rectangle {
                 }
             }
         }
-        if page-title != "": HorizontalLayout {
+        // Artist with a banner: the picture across the top, the name, audience and play button on
+        // the left, and About on the right, all inside the banner.
+        if page-title != "" && page-banner.width > 0: Rectangle {
+            height: min(320px, max(220px, root.width * 0.24));
+            border-radius: 16px;
+            clip: true;
+            background: Theme.surface;
+            Image {
+                source: page-banner;
+                width: parent.width;
+                height: parent.height;
+                image-fit: cover;
+                image-rendering: smooth;
+            }
+            // Darker towards the bottom and the left, so the words read well.
+            Rectangle {
+                background: @linear-gradient(180deg, #0000 0%, #0000 30%, #000c 100%);
+            }
+            Rectangle {
+                background: @linear-gradient(90deg, #0009 0%, #0003 45%, #0000 60%, #0008 100%);
+            }
+            HorizontalLayout {
+                padding: 24px;
+                spacing: 24px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: end;
+                    spacing: 6px;
+                    Text {
+                        text: page-title;
+                        color: white;
+                        font-size: 34px;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+                    if page-audience != "": Text {
+                        text: page-audience;
+                        color: #ffffffc0;
+                        font-size: 14px;
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        padding-top: 8px;
+                        RoundButton {
+                            icon: Icons.play;
+                            filled: true;
+                            size: 46px;
+                            clicked => { play-page(); }
+                        }
+                    }
+                }
+                if page-about != "": VerticalLayout {
+                    width: min(440px, parent.width * 0.42);
+                    alignment: end;
+                    Rectangle {
+                        border-radius: 12px;
+                        background: #00000080;
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 6px;
+                            Text {
+                                text: "About";
+                                color: white;
+                                font-size: 15px;
+                                font-weight: 700;
+                            }
+                            Text {
+                                text: page-about;
+                                color: #ffffffd8;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                                overflow: elide;
+                                max-height: 120px;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Album, or an artist without a banner: picture, name and play button, with About on the right.
+        if page-title != "" && page-banner.width == 0: HorizontalLayout {
             spacing: 18px;
             height: 132px;
             Rectangle {
@@ -103,6 +193,7 @@ export component SearchPage inherits Rectangle {
             VerticalLayout {
                 alignment: center;
                 spacing: 6px;
+                horizontal-stretch: 1;
                 Text {
                     text: page-title;
                     color: Theme.text;
@@ -111,7 +202,7 @@ export component SearchPage inherits Rectangle {
                     overflow: elide;
                 }
                 Text {
-                    text: page-info;
+                    text: page-audience != "" ? page-audience : page-info;
                     color: Theme.muted;
                     font-size: 14px;
                     overflow: elide;
@@ -124,6 +215,25 @@ export component SearchPage inherits Rectangle {
                         size: 44px;
                         clicked => { play-page(); }
                     }
+                }
+            }
+            if page-about != "" && wide: VerticalLayout {
+                width: min(440px, parent.width * 0.42);
+                alignment: center;
+                spacing: 6px;
+                Text {
+                    text: "About";
+                    color: Theme.text;
+                    font-size: 15px;
+                    font-weight: 700;
+                }
+                Text {
+                    text: page-about;
+                    color: Theme.muted;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                    overflow: elide;
+                    max-height: 92px;
                 }
             }
         }
@@ -171,6 +281,7 @@ export component SearchPage inherits Rectangle {
                             }
                         }
                         VerticalLayout {
+                            horizontal-stretch: 3;
                             alignment: r.kind == "header" ? end : center;
                             padding-bottom: r.kind == "header" ? 4px : 0px;
                             Text {
@@ -180,12 +291,38 @@ export component SearchPage inherits Rectangle {
                                 font-weight: r.kind == "header" ? 600 : 400;
                                 overflow: elide;
                             }
-                            if r.info != "": Text {
+                            if r.info != "" && !(wide && r.col2 != ""): Text {
                                 text: r.info;
                                 color: Theme.muted;
                                 font-size: 12.5px;
                                 overflow: elide;
                             }
+                        }
+                        // Columns, like YouTube Music: artist, album, then length / plays.
+                        if wide && r.kind == "row" && r.col2 != "": Text {
+                            width: (root.width - 64px) * 0.21;
+                            text: r.col2;
+                            color: Theme.muted;
+                            font-size: 13.5px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        if wide && r.kind == "row" && r.col2 != "": Text {
+                            width: (root.width - 64px) * 0.21;
+                            text: r.col3;
+                            color: Theme.muted;
+                            font-size: 13.5px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        if wide && r.kind == "row" && r.col2 != "": Text {
+                            width: (root.width - 64px) * 0.15;
+                            text: r.col4;
+                            color: Theme.muted;
+                            font-size: 13px;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                            overflow: elide;
                         }
                     }
                     ta := TouchArea {

@@ -47,6 +47,8 @@ export global SettingsState {
     in property <string> status;
     in property <bool> syncing;
     in property <int> similar;
+    // Where new likes go: 0 = where the song is from, 1 = YouTube Music, 2 = Spotify, 3 = both.
+    in property <int> like-target;
     in property <int> clock-motion;
     in property <bool> leveler;
     in property <int> crossfade;
@@ -60,6 +62,10 @@ export global SettingsState {
     in property <string> offline-hours;
     in property <[string]> offline-hour-options;
     in property <[OfflineListView]> offline-lists;
+    in property <string> offline-dir;
+    in property <bool> offline-dir-default;
+    in property <string> offline-copy;
+    in property <bool> offline-copying;
     in property <ScheduleView> sleep;
     in property <ScheduleView> alarm;
     in property <string> sleep-summary;
@@ -76,6 +82,7 @@ export global SettingsState {
     callback sync();
     callback shuffle();
     callback set-similar(int);
+    callback set-like-target(int);
     callback set-clock-motion(int);
     callback set-leveler(bool);
     callback set-crossfade(int);
@@ -87,6 +94,10 @@ export global SettingsState {
     callback set-offline(bool);
     callback set-offline-hours(string);
     callback set-offline-list(string, bool);
+    callback offline-change-dir();
+    callback offline-default-dir();
+    callback offline-open-dir();
+    callback offline-copy-to();
     // alarm?, what ("on", "hour", "minute", "day", "fade", "playlist"), value (on/off, step or day index)
     callback schedule(bool, string, int);
     // what ("on", "start", "end", "level", "fade"), value
@@ -561,9 +572,107 @@ component ScheduleCard inherits Rectangle {
     }
 }
 
+// One row in the Settings side list: jumps to that part of the page.
+component NavRow inherits Rectangle {
+    in property <string> icon;
+    in property <string> text;
+    in property <bool> current;
+    callback clicked();
+    height: 38px;
+    border-radius: 10px;
+    background: current ? Theme.accent.with-alpha(0.16) : ta.has-hover ? Theme.surface : transparent;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 12px;
+        Icon {
+            text: root.icon;
+            width: 18px;
+            font-size: 15px;
+            color: current ? Theme.accent : Theme.muted;
+        }
+        Text {
+            text: root.text;
+            color: current ? Theme.accent : Theme.text;
+            font-size: 14px;
+            font-weight: current ? 700 : 400;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 export component SettingsPage inherits Rectangle {
     background: Theme.bg;
-    Flickable {
+    // The side list shows when there is room for it.
+    property <bool> side: root.width >= 860px;
+    property <length> side-w: side ? 210px : 0px;
+    // Where the page is scrolled to, for marking the current part in the side list.
+    property <length> at: -flick.viewport-y + 70px;
+    // The part last picked in the side list (used when the page can't scroll far enough to put it at the top).
+    property <int> picked: -1;
+    property <bool> at-end: flick.viewport-y <= -(flick.viewport-height - flick.height) + 2px;
+    property <int> current: at-end && picked >= 0 ? picked : scrolled;
+    property <int> scrolled:
+        at >= redeem-fold.y ? 12 : at >= report-fold.y ? 11 : at >= s-about.y ? 10 : at >= s-clock.y ? 9 :
+        at >= s-skins.y ? 8 : at >= s-colours.y ? 7 : at >= s-offline.y ? 6 : at >= s-night.y ? 5 :
+        at >= s-sleep.y ? 4 : at >= s-sound.y ? 3 : at >= s-similar.y ? 2 : at >= s-library.y ? 1 : 0;
+    function go(y: length) {
+        flick.viewport-y = -max(0px, min(y - 8px, flick.viewport-height - flick.height));
+    }
+    // After opening a part, its new content is laid out a moment later; scroll again then.
+    property <int> go-later: -1;
+    Timer {
+        interval: 40ms;
+        running: go-later >= 0;
+        triggered => {
+            if go-later == 11 { go(report-fold.y); }
+            if go-later == 12 { go(redeem-fold.y); }
+            go-later = -1;
+        }
+    }
+    if side: Rectangle {
+        x: 0;
+        y: 0;
+        width: side-w;
+        height: root.height;
+        background: Theme.bg.mix(Theme.surface, 55%);
+        VerticalLayout {
+            padding: 14px;
+            padding-top: 26px;
+            spacing: 2px;
+            alignment: start;
+            Text {
+                text: "Settings";
+                color: Theme.text;
+                font-size: 20px;
+                font-weight: 700;
+                height: 40px;
+                vertical-alignment: top;
+            }
+            NavRow { icon: ""; text: "Accounts"; current: current == 0; clicked => { picked = 0; go(s-accounts.y); } }
+            NavRow { icon: ""; text: "Library"; current: current == 1; clicked => { picked = 1; go(s-library.y); } }
+            NavRow { icon: ""; text: "Similar songs"; current: current == 2; clicked => { picked = 2; go(s-similar.y); } }
+            NavRow { icon: ""; text: "Sound"; current: current == 3; clicked => { picked = 3; go(s-sound.y); } }
+            NavRow { icon: ""; text: "Sleep & alarm"; current: current == 4; clicked => { picked = 4; go(s-sleep.y); } }
+            NavRow { icon: ""; text: "Night mode"; current: current == 5; clicked => { picked = 5; go(s-night.y); } }
+            NavRow { icon: ""; text: "Offline music"; current: current == 6; clicked => { picked = 6; go(s-offline.y); } }
+            NavRow { icon: ""; text: "Colours"; current: current == 7; clicked => { picked = 7; go(s-colours.y); } }
+            NavRow { icon: ""; text: "Skins"; current: current == 8; clicked => { picked = 8; go(s-skins.y); } }
+            NavRow { icon: ""; text: "Clock"; current: current == 9; clicked => { picked = 9; go(s-clock.y); } }
+            NavRow { icon: ""; text: "About"; current: current == 10; clicked => { picked = 10; go(s-about.y); } }
+            NavRow { icon: ""; text: "Report / Request"; current: current == 11; clicked => { picked = 11; report-fold.open = true; go(report-fold.y); go-later = 11; } }
+            NavRow { icon: ""; text: "Redeem a code"; current: current == 12; clicked => { picked = 12; redeem-fold.open = true; go(redeem-fold.y); go-later = 12; } }
+        }
+    }
+    flick := Flickable {
+        x: side-w;
+        width: root.width - side-w;
+        height: root.height;
         content-height: page.preferred-height;
         page := HorizontalLayout {
             alignment: center;
@@ -574,7 +683,7 @@ export component SettingsPage inherits Rectangle {
                 padding-top: 22px;
                 padding-bottom: 40px;
                 spacing: 10px;
-                Text {
+                if !side: Text {
                     text: "Settings";
                     color: Theme.text;
                     font-size: 26px;
@@ -582,7 +691,7 @@ export component SettingsPage inherits Rectangle {
                 }
 
                 // ---- Accounts
-                SectionTitle { text: "ACCOUNTS"; }
+                s-accounts := SectionTitle { text: "ACCOUNTS"; }
                 for a in [{ name: "YouTube Music", sp: false }, { name: "Spotify", sp: true }]: HorizontalLayout {
                     property <bool> signed: a.sp ? SettingsState.sp-signed-in : SettingsState.yt-signed-in;
                     VerticalLayout {
@@ -606,8 +715,25 @@ export component SettingsPage inherits Rectangle {
                     }
                 }
 
+                Big { text: "Save new likes to"; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    for l[i] in ["Where the song is from", "YouTube Music", "Spotify", "Both"]: Chip {
+                        text: l;
+                        on: SettingsState.like-target == i;
+                        clicked => { SettingsState.set-like-target(i); }
+                    }
+                }
+                Info {
+                    text: SettingsState.like-target == 1 ? "Songs you like go to your YouTube Music likes, even songs from Spotify (the app finds them on YouTube Music)."
+                        : SettingsState.like-target == 2 ? "Songs you like go to your Spotify Liked Songs, even songs from YouTube Music (the app finds them on Spotify)."
+                        : SettingsState.like-target == 3 ? "Songs you like go to both accounts (the ones you're signed in to)."
+                        : "Songs you like go to the account they came from.";
+                }
+
                 // ---- Library
-                SectionTitle { text: "LIBRARY"; }
+                s-library := SectionTitle { text: "LIBRARY"; }
                 Big { text: SettingsState.library-text; }
                 if SettingsState.last-sync != "": Info { text: SettingsState.last-sync; }
                 if SettingsState.status != "": Info { text: SettingsState.status; }
@@ -627,7 +753,7 @@ export component SettingsPage inherits Rectangle {
                 }
 
                 // ---- Similar songs
-                SectionTitle { text: "SIMILAR SONGS"; }
+                s-similar := SectionTitle { text: "SIMILAR SONGS"; }
                 Info { text: "Mix in songs like the ones you've liked, from YouTube Music."; }
                 HorizontalLayout {
                     spacing: 8px;
@@ -640,7 +766,7 @@ export component SettingsPage inherits Rectangle {
                 }
 
                 // ---- Sound
-                SectionTitle { text: "SOUND"; }
+                s-sound := SectionTitle { text: "SOUND"; }
                 ToggleRow {
                     label: "Volume leveler";
                     info: "Keeps every song at about the same loudness. Music videos play with the album song's sound when YouTube Music has it.";
@@ -847,7 +973,7 @@ export component SettingsPage inherits Rectangle {
                 }
 
                 // ---- Sleep & alarm
-                SectionTitle { text: "SLEEP & ALARM"; }
+                s-sleep := SectionTitle { text: "SLEEP & ALARM"; }
                 sleep-fold := Fold {
                     title: "Sleep timer & alarm";
                     summary: SettingsState.sleep-summary;
@@ -867,7 +993,7 @@ export component SettingsPage inherits Rectangle {
                 }
 
                 // ---- Night mode
-                SectionTitle { text: "NIGHT MODE"; }
+                s-night := SectionTitle { text: "NIGHT MODE"; }
                 night-fold := Fold {
                     title: "Dim the window at night";
                     summary: SettingsState.night.on ? "On · " + SettingsState.night.level + "% at night" : "Off";
@@ -918,7 +1044,7 @@ export component SettingsPage inherits Rectangle {
                     }
 
                 // ---- Offline
-                SectionTitle { text: "OFFLINE MUSIC"; }
+                s-offline := SectionTitle { text: "OFFLINE MUSIC"; }
                 ToggleRow {
                     label: "Download your liked songs";
                     on: SettingsState.offline-on;
@@ -949,9 +1075,47 @@ export component SettingsPage inherits Rectangle {
                         toggled(v) => { SettingsState.set-offline-list(l.id, v); }
                     }
                 }
+                Big { text: "Download folder"; }
+                Text {
+                    text: SettingsState.offline-dir + (SettingsState.offline-dir-default ? "  (default)" : "");
+                    color: Theme.text.with-alpha(0.85);
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: start;
+                    FlatButton {
+                        text: "Change…";
+                        enabled: !SettingsState.offline-copying;
+                        clicked => { SettingsState.offline-change-dir(); }
+                    }
+                    FlatButton {
+                        text: "Open folder";
+                        clicked => { SettingsState.offline-open-dir(); }
+                    }
+                    if !SettingsState.offline-dir-default: FlatButton {
+                        text: "Use default";
+                        enabled: !SettingsState.offline-copying;
+                        clicked => { SettingsState.offline-default-dir(); }
+                    }
+                }
+                Info { text: "Songs already downloaded are moved to the new folder."; }
+                Big { text: "Copy songs to another device"; }
+                Info { text: "Copies all downloaded songs to a folder you pick: an SD card, a USB stick, a phone plugged in by USB, or another computer's shared folder. Each file is named \"Artist - Title\" with the name and cover inside, plus a playlist file. The songs are .m4a (AAC) files, which play on phones, cars and most music players. Songs already there are skipped."; }
+                HorizontalLayout {
+                    alignment: start;
+                    FlatButton {
+                        text: SettingsState.offline-copying ? "Copying…" : "Copy to…";
+                        accent: true;
+                        enabled: !SettingsState.offline-copying;
+                        clicked => { SettingsState.offline-copy-to(); }
+                    }
+                }
+                if SettingsState.offline-copy != "": Info { text: SettingsState.offline-copy; }
 
                 // ---- Colours
-                SectionTitle { text: "COLOURS"; }
+                s-colours := SectionTitle { text: "COLOURS"; }
                 Info { text: "The colours for the whole app: Settings, search, the clock area and the icon. A skin keeps its own colours on the song side."; }
                 HorizontalLayout {
                     spacing: 14px;
@@ -980,7 +1144,7 @@ export component SettingsPage inherits Rectangle {
                 }
 
                 // ---- Skins
-                SectionTitle { text: "SKINS"; }
+                s-skins := SectionTitle { text: "SKINS"; }
                 Info { text: "A skin changes how the song side of the player looks, with its own colours."; }
                 skin-fold := Fold {
                     title: "Skin: " + SettingsState.skin-label;
@@ -1025,7 +1189,7 @@ export component SettingsPage inherits Rectangle {
                 }
 
                 // ---- Clock
-                SectionTitle { text: "CLOCK"; }
+                s-clock := SectionTitle { text: "CLOCK"; }
                 ToggleRow {
                     label: "24-hour clock";
                     info: "While music plays, the clock fills the window after 2 minutes without using the computer. Click or press Esc to bring the controls back. F11 = full-screen clock.";
@@ -1050,7 +1214,7 @@ export component SettingsPage inherits Rectangle {
                 Info { text: "Note: moving pictures can affect how much CPU, memory and battery the app uses."; }
 
                 // ---- About
-                SectionTitle { text: "ABOUT"; }
+                s-about := SectionTitle { text: "ABOUT"; }
                 Big { text: "Nightstand Player " + SettingsState.version + " for Windows"; }
                 Info { text: "Updates come from github.com/C-Jones007/nightstand-player-releases"; }
                 HorizontalLayout {

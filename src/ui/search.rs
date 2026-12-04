@@ -49,7 +49,15 @@ thread_local! {
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 fn row(title: &str, info: &str, art: Image, round: bool, big: bool) -> SearchRow {
-    SearchRow { kind: "row".into(), title: title.into(), info: info.into(), art, round, big, lead: "".into() }
+    SearchRow { kind: "row".into(), title: title.into(), info: info.into(), art, round, big, ..Default::default() }
+}
+/// A song row with its columns (artist, album, length / plays) for wide windows.
+fn song_row(title: &str, info: &str, art: Image, cols: [&str; 3]) -> SearchRow {
+    let mut r = row(title, info, art, false, false);
+    r.col2 = cols[0].into();
+    r.col3 = cols[1].into();
+    r.col4 = cols[2].into();
+    r
 }
 fn header(t: &str) -> SearchRow {
     SearchRow { kind: "header".into(), title: t.into(), ..Default::default() }
@@ -194,6 +202,9 @@ struct Page {
     art: Image,
     round: bool,
     busy: bool,
+    banner: Image,
+    about: String,
+    audience: String,
 }
 
 impl Page {
@@ -223,16 +234,23 @@ fn render() {
             p.info = "Artist".into();
             p.round = true;
             p.art = cover(a.art.as_deref(), redraw());
+            p.banner = cover(a.banner.as_deref(), redraw());
+            p.about = a.about.clone();
+            p.audience = a.audience.clone();
             if !a.songs.is_empty() {
                 p.add(header("Top songs"), Act::None);
                 for (i, t) in a.songs.iter().enumerate() {
-                    p.add(row(&t.title, &t.artist, cover(t.art.as_deref(), redraw()), false, false), Act::Play(a.songs.clone(), i));
+                    let (plays, album) = a.song_info.get(i).cloned().unwrap_or_default();
+                    p.add(song_row(&t.title, &t.artist, cover(t.art.as_deref(), redraw()), [&t.artist, &album, &plays]), Act::Play(a.songs.clone(), i));
                 }
             }
             if !a.albums.is_empty() {
                 p.add(header("Albums & singles"), Act::None);
                 for al in &a.albums {
-                    p.add(row(&al.title, &al.subtitle, cover(al.art.as_deref(), redraw()), false, false), al.browse_id.clone().map(Act::Album).unwrap_or(Act::None));
+                    // "Album • 2023": the kind and the year as columns.
+                    let parts: Vec<&str> = al.subtitle.split(" • ").collect();
+                    let r = song_row(&al.title, &al.subtitle, cover(al.art.as_deref(), redraw()), [parts.first().copied().unwrap_or(""), "", parts.get(1).copied().unwrap_or("")]);
+                    p.add(r, al.browse_id.clone().map(Act::Album).unwrap_or(Act::None));
                 }
             }
             p.play = a.songs;
@@ -242,7 +260,7 @@ fn render() {
             p.info = [al.artist.as_str(), al.info.as_str()].iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join(" • ");
             p.art = cover(al.art.as_deref(), redraw());
             for (i, t) in al.tracks.iter().enumerate() {
-                let mut r = row(&t.title, &t.artist, Image::default(), false, false);
+                let mut r = song_row(&t.title, &t.artist, Image::default(), [&t.artist, &al.title, ""]);
                 r.lead = (i + 1).to_string().into();
                 p.add(r, Act::Play(al.tracks.clone(), i));
             }
@@ -255,6 +273,9 @@ fn render() {
     ui.set_search_page_info(p.info.into());
     ui.set_search_page_art(p.art);
     ui.set_search_page_round(p.round);
+    ui.set_search_page_banner(p.banner);
+    ui.set_search_page_about(p.about.into());
+    ui.set_search_page_audience(p.audience.into());
     ui.set_search_busy(p.busy);
     ui.set_search_rows(ModelRc::new(VecModel::from(p.rows)));
     ACTS.with(|a| *a.borrow_mut() = p.acts);
@@ -276,7 +297,7 @@ fn results_page(p: &mut Page, q: &str, songs: &[Track], lists: &[Playlist], resu
     if !songs.is_empty() {
         p.add(header("Your songs"), Act::None);
         for (i, t) in songs.iter().take(6).enumerate() {
-            p.add(row(&t.title, &t.artist, cover(t.art.as_deref(), redraw()), false, false), Act::Play(songs.to_vec(), i));
+            p.add(song_row(&t.title, &t.artist, cover(t.art.as_deref(), redraw()), [&t.artist, "", "Saved"]), Act::Play(songs.to_vec(), i));
         }
     }
     if !lists.is_empty() {
@@ -311,7 +332,21 @@ fn results_page(p: &mut Page, q: &str, songs: &[Track], lists: &[Playlist], resu
 
 fn result_row(r: &SearchResult, big: bool) -> SearchRow {
     let info = if r.kind == ResultKind::Artist && r.subtitle.is_empty() { "Artist".to_string() } else { r.subtitle.clone() };
-    row(&r.title, &info, cover(r.art.as_deref(), redraw()), r.kind == ResultKind::Artist, big)
+    let mut row = row(&r.title, &info, cover(r.art.as_deref(), redraw()), r.kind == ResultKind::Artist, big);
+    // Songs (not the big top result) show as columns: artist, album, length / plays.
+    if r.kind == ResultKind::Song && !big {
+        if let Some(t) = &r.track {
+            row.col2 = t.artist.clone().into();
+            // No album: the length takes the album's column, the plays the last one.
+            let (c3, c4) = match r.meta.split_once(" • ") {
+                Some((len, plays)) if r.album.is_empty() => (len.to_string(), plays.to_string()),
+                _ => (r.album.clone(), r.meta.clone()),
+            };
+            row.col3 = c3.into();
+            row.col4 = c4.into();
+        }
+    }
+    row
 }
 
 fn act_of(r: &SearchResult) -> Act {

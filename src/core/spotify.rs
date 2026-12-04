@@ -339,6 +339,29 @@ impl Spotify {
         out
     }
 
+    /// Finds a song on Spotify by artist and title (its track uri), for liking a song that came
+    /// from YouTube Music. Takes the first result whose title and artist match.
+    pub fn find_track(&self, artist: &str, title: &str) -> Option<String> {
+        if !self.signed_in() {
+            return None;
+        }
+        let vars = json!({
+            "searchTerm": format!("{artist} {title}"), "offset": 0, "limit": 10, "numberOfTopResults": 5,
+            "includeAudiobooks": false, "includeArtistHasConcertsField": false, "includePreReleases": false,
+            "includeLocalConcertsField": false, "includeAuthors": false,
+        });
+        let res = self.graphql("searchDesktop", vars, false)?;
+        let Some(Value::Array(items)) = j::path(&res, &["data", "searchV2", "tracksV2", "items"]) else { return None };
+        let norm = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+        let (want_t, want_a) = (norm(title), norm(artist.split(&[',', '&'][..]).next().unwrap_or(artist)));
+        let tracks: Vec<Track> = items.iter().filter_map(parse_item).collect();
+        let good = tracks.iter().find(|t| {
+            let (nt, na) = (norm(&t.title), norm(&t.artist));
+            (nt.contains(&want_t) || want_t.contains(&nt)) && !nt.is_empty() && (na.contains(&want_a) || want_a.contains(&na))
+        });
+        good.and_then(|t| t.spotify_uri.clone())
+    }
+
     /// Adds or removes a song from your Spotify Liked Songs.
     pub fn set_like(&self, uri: &str, liked: bool) -> bool {
         let op = if liked { "addToLibrary" } else { "removeFromLibrary" };

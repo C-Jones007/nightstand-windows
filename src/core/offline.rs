@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 /// The amounts of liked songs to choose from, in hours.
 pub const HOURS: [i64; 5] = [1, 2, 4, 6, 10];
@@ -101,8 +101,12 @@ struct Inner {
 }
 
 pub struct OfflineStore {
-    dir: PathBuf,
+    /// Where the songs are saved (chosen in Settings; Music\Nightstand by default).
+    dir: RwLock<PathBuf>,
+    /// The list of saved songs; always in the app's own folder.
     manifest: PathBuf,
+    /// What "Copy to…" or a folder move is doing ("" when idle).
+    pub copying: Prop<String>,
     inner: Mutex<Inner>,
     running: AtomicBool,
     /// A setting changed while a refresh was running: go round once more.
@@ -143,9 +147,11 @@ pub fn current_week() -> String {
 
 impl OfflineStore {
     fn new() -> OfflineStore {
-        let dir = super::prefs::dir().join("offline");
+        let app_dir = super::prefs::dir().join("offline");
+        let _ = std::fs::create_dir_all(&app_dir);
+        let manifest = app_dir.join("manifest.json");
+        let dir = chosen_dir();
         let _ = std::fs::create_dir_all(&dir);
-        let manifest = dir.join("manifest.json");
         let m: Manifest = std::fs::read_to_string(&manifest).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         let items = m.items.into_iter().map(|i| (i.track.id(), i)).collect();
         if let Ok(rd) = std::fs::read_dir(&dir) {
@@ -156,7 +162,12 @@ impl OfflineStore {
             }
         }
         let inner = Inner { week: m.week, plan: m.plan, items, lists: m.lists };
-        let s = OfflineStore { dir, manifest, inner: Mutex::new(inner), running: AtomicBool::new(false), again: AtomicBool::new(false), state: Prop::new(Summary::default()) };
+        let s = OfflineStore { dir: RwLock::new(dir), manifest, copying: Prop::new(String::new()), inner: Mutex::new(inner), running: AtomicBool::new(false), again: AtomicBool::new(false), state: Prop::new(Summary::default()) };
+        // Songs saved before the folder could be chosen are still in the app's own folder: move them.
+        let old = app_dir;
+        if s.dir() != old && s.inner.lock().unwrap().items.values().any(|i| old.join(&i.file).exists()) {
+            s.gather_from(&old);
+        }
         s.publish(false, "");
         s
     }
@@ -301,9 +312,9 @@ impl OfflineStore {
             return;
         }
         for i in &gone {
-            let _ = std::fs::remove_file(self.dir.join(&i.file));
+            let _ = std::fs::remove_file(self.dir().join(&i.file));
             if let Some(a) = &i.art_file {
-                let _ = std::fs::remove_file(self.dir.join(a));
+                let _ = std::fs::remove_file(self.dir().join(a));
             }
         }
         log::i("Offline", format!("deleted {} songs no longer wanted", gone.len()));
@@ -319,8 +330,9 @@ impl OfflineStore {
         let Some(got) = crate::audio::fetch::fetch(e, &id) else { return false };
         let base: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
         let file = format!("{base}.{}", got.ext);
-        let part = self.dir.join(format!("{file}.part"));
-        if std::fs::write(&part, &got.data).is_err() || std::fs::rename(&part, self.dir.join(&file)).is_err() {
+        let folder = self.dir();
+        let part = folder.join(format!("{file}.part"));
+        if std::fs::write(&part, &got.data).is_err() || std::fs::rename(&part, folder.join(&file)).is_err() {
             let _ = std::fs::remove_file(&part);
             return false;
         }
@@ -329,10 +341,17 @@ impl OfflineStore {
             if let Ok(r) = e.http.get(url).send() {
                 if let Ok(b) = r.bytes() {
                     let name = format!("{base}.jpg");
-                    if std::fs::write(self.dir.join(&name), &b).is_ok() {
+                    if std::fs::write(folder.join(&name), &b).is_ok() {
                         art = Some(name);
                     }
                 }
+            }
+        }
+        // The folder was changed while this song downloaded: put it in the new one.
+        if folder != self.dir() {
+            move_file(&folder.join(&file), &self.dir().join(&file));
+            if let Some(a) = &art {
+                move_file(&folder.join(a), &self.dir().join(a));
             }
         }
         let kb = got.data.len() / 1024;
@@ -350,9 +369,9 @@ impl OfflineStore {
         log::i("Offline", format!("new week {week}: clearing {} old songs", old.len()));
         for id in old {
             if let Some(i) = g.items.remove(&id) {
-                let _ = std::fs::remove_file(self.dir.join(&i.file));
+                let _ = std::fs::remove_file(self.dir().join(&i.file));
                 if let Some(a) = &i.art_file {
-                    let _ = std::fs::remove_file(self.dir.join(a));
+                    let _ = std::fs::remove_file(self.dir().join(a));
                 }
             }
         }
@@ -362,24 +381,28 @@ impl OfflineStore {
         self.save();
     }
 
+    /// Deletes the saved songs and covers (only the app's own files: the folder may be shared).
     fn delete_files(&self, manifest_too: bool) {
-        if let Ok(rd) = std::fs::read_dir(&self.dir) {
-            for f in rd.flatten() {
-                if manifest_too || f.path() != self.manifest {
-                    let _ = std::fs::remove_file(f.path());
-                }
+        let d = self.dir();
+        for i in self.inner.lock().unwrap().items.values() {
+            let _ = std::fs::remove_file(d.join(&i.file));
+            if let Some(a) = &i.art_file {
+                let _ = std::fs::remove_file(d.join(a));
             }
+        }
+        if manifest_too {
+            let _ = std::fs::remove_file(&self.manifest);
         }
     }
 
     /// Turns offline music off: deletes everything.
     pub fn clear(&self) {
+        self.delete_files(true);
         let mut g = self.inner.lock().unwrap();
         g.items.clear();
         g.plan.clear();
         g.week.clear();
         g.lists.clear();
-        self.delete_files(true);
         drop(g);
         self.publish(false, "");
     }
@@ -387,7 +410,7 @@ impl OfflineStore {
     fn publish(&self, busy: bool, note: &str) {
         let g = self.inner.lock().unwrap();
         let lists = g.lists.iter().map(|(id, songs)| (id.clone(), (songs.iter().filter(|s| g.items.contains_key(*s)).count(), songs.len()))).collect();
-        let bytes: u64 = g.items.values().map(|i| std::fs::metadata(self.dir.join(&i.file)).map(|m| m.len()).unwrap_or(0)).sum();
+        let bytes: u64 = g.items.values().map(|i| std::fs::metadata(self.dir().join(&i.file)).map(|m| m.len()).unwrap_or(0)).sum();
         let s = Summary {
             songs: g.items.len(),
             minutes: g.items.values().map(|i| i.duration_ms).sum::<i64>() / 60000,
@@ -412,10 +435,145 @@ impl OfflineStore {
     }
 }
 
+impl OfflineStore {
+    pub fn dir(&self) -> PathBuf {
+        self.dir.read().unwrap().clone()
+    }
+
+    /// Moves the saved songs into another folder and keeps them there from now on. Blocks.
+    pub fn move_to(&self, to: PathBuf) {
+        if to == self.dir() || std::fs::create_dir_all(&to).is_err() {
+            return;
+        }
+        let from = std::mem::replace(&mut *self.dir.write().unwrap(), to.clone());
+        engine().prefs.set_offline_dir(&if to == default_dir() { String::new() } else { to.display().to_string() });
+        self.copying.set("Moving your downloaded songs…".into());
+        let n = self.gather_from(&from);
+        log::i("Offline", format!("moved {n} songs to the new folder"));
+        self.copying.set(format!("Moved {n} songs to the new folder."));
+        self.publish(self.running.load(Ordering::SeqCst), "");
+    }
+
+    /// Moves this store's songs found in another folder into the current one.
+    fn gather_from(&self, from: &std::path::Path) -> usize {
+        let to = self.dir();
+        let files: Vec<String> = self.inner.lock().unwrap().items.values().flat_map(|i| std::iter::once(i.file.clone()).chain(i.art_file.clone())).collect();
+        let mut n = 0;
+        for f in files {
+            let src = from.join(&f);
+            if src.exists() && move_file(&src, &to.join(&f)) && !f.ends_with(".jpg") {
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Copies the saved songs to a folder (an SD card, a USB drive, another computer's shared
+    /// folder), named "Artist - Title", with the name, artist and cover inside each file, plus a
+    /// playlist file listing them. Songs already there are skipped. Blocks.
+    pub fn copy_to(&self, to: PathBuf) {
+        if std::fs::create_dir_all(&to).is_err() {
+            self.copying.set("Couldn't open that folder.".into());
+            return;
+        }
+        let from = self.dir();
+        let items: Vec<Item> = self.inner.lock().unwrap().items.values().cloned().collect();
+        let total = items.len();
+        let (mut done, mut skipped, mut failed) = (0, 0, 0);
+        let mut list = String::from("#EXTM3U\n");
+        for (k, i) in items.iter().enumerate() {
+            self.copying.set(format!("Copying {} of {total}: “{}”…", k + 1, i.track.title));
+            let src = from.join(&i.file);
+            if !src.exists() {
+                failed += 1;
+                continue;
+            }
+            let name = format!("{}.{}", file_name(&format!("{} - {}", i.track.artist, i.track.title)), i.ext);
+            let dst = to.join(&name);
+            list.push_str(&format!("#EXTINF:{},{} - {}\n{name}\n", i.duration_ms / 1000, i.track.artist, i.track.title));
+            if dst.exists() {
+                skipped += 1;
+                continue;
+            }
+            let part = to.join(format!("{name}.part"));
+            if std::fs::copy(&src, &part).is_err() {
+                let _ = std::fs::remove_file(&part);
+                failed += 1;
+                continue;
+            }
+            if i.ext == "m4a" {
+                let art = i.art_file.as_ref().and_then(|a| std::fs::read(from.join(a)).ok());
+                tag_m4a(&part, &i.track.title, &i.track.artist, art);
+            }
+            if std::fs::rename(&part, &dst).is_ok() {
+                done += 1;
+            } else {
+                let _ = std::fs::remove_file(&part);
+                failed += 1;
+            }
+        }
+        let _ = std::fs::write(to.join("Nightstand songs.m3u8"), list);
+        let mut msg = format!("Copied {done} songs");
+        if skipped > 0 {
+            msg += &format!(", {skipped} were already there");
+        }
+        if failed > 0 {
+            msg += &format!(", {failed} couldn't be copied");
+        }
+        log::i("Offline", &msg);
+        self.copying.set(msg + ".");
+    }
+}
+
+/// The folder chosen in Settings, or the default.
+fn chosen_dir() -> PathBuf {
+    let p = engine().prefs.offline_dir();
+    if p.trim().is_empty() { default_dir() } else { PathBuf::from(p) }
+}
+
+/// Music\Nightstand in the user's folder: easy to find and copy from.
+pub fn default_dir() -> PathBuf {
+    std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(super::prefs::dir).join("Music").join("Nightstand")
+}
+
+/// Moves a file (copying it when the folders are on different drives).
+fn move_file(from: &std::path::Path, to: &std::path::Path) -> bool {
+    if std::fs::rename(from, to).is_ok() {
+        return true;
+    }
+    if std::fs::copy(from, to).is_ok() {
+        let _ = std::fs::remove_file(from);
+        return true;
+    }
+    false
+}
+
+/// A name that is allowed for a file on Windows, SD cards and phones.
+fn file_name(s: &str) -> String {
+    let clean: String = s.chars().map(|c| if "<>:\"/\\|?*".contains(c) || c.is_control() { '_' } else { c }).collect();
+    let clean = clean.trim().trim_end_matches('.').to_string();
+    clean.chars().take(120).collect()
+}
+
+/// Writes the song's name, artist and cover into an .m4a file, so phones and players show them.
+fn tag_m4a(path: &std::path::Path, title: &str, artist: &str, art: Option<Vec<u8>>) {
+    let Ok(mut tag) = mp4ameta::Tag::read_from_path(path) else { return };
+    tag.set_title(title);
+    tag.set_artist(artist);
+    match art {
+        Some(b) if b.starts_with(&[0xFF, 0xD8]) => tag.set_artwork(mp4ameta::Img::jpeg(b)),
+        Some(b) if b.starts_with(&[0x89, b'P', b'N', b'G']) => tag.set_artwork(mp4ameta::Img::png(b)),
+        _ => {}
+    }
+    if let Err(e) = tag.write_to_path(path) {
+        log::w("Offline", format!("couldn't add the song's name to the copy: {e}"));
+    }
+}
+
 impl OfflineSource for OfflineStore {
     fn local_file(&self, id: &str) -> Option<PathBuf> {
         let g = self.inner.lock().unwrap();
-        let p = self.dir.join(&g.items.get(id)?.file);
+        let p = self.dir().join(&g.items.get(id)?.file);
         p.exists().then_some(p)
     }
 
@@ -427,11 +585,11 @@ impl OfflineSource for OfflineStore {
         let g = self.inner.lock().unwrap();
         g.items
             .values()
-            .filter(|i| self.dir.join(&i.file).exists())
+            .filter(|i| self.dir().join(&i.file).exists())
             .map(|i| {
                 let mut t = i.track.clone();
                 if let Some(a) = &i.art_file {
-                    let p = self.dir.join(a);
+                    let p = self.dir().join(a);
                     if p.exists() {
                         t.art = Some(format!("file:///{}", p.display().to_string().replace('\\', "/")));
                     }

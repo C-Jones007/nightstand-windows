@@ -3,6 +3,27 @@
 All changes to Nightstand Player for Windows, newest first. Downloads are on the
 [releases page](https://github.com/C-Jones007/nightstand-windows/releases).
 
+## Next version (not released yet)
+
+### New
+- Settings: a list of parts on the left (Accounts, Sound, Clock, Report, Redeem and more); click one
+  to jump straight to it. Report and Redeem open as well.
+- Artist pages: the artist's banner across the top with their name, monthly audience, play button
+  and an About box inside it; top songs in columns (artist, album, plays) like YouTube Music
+- Settings → Accounts: choose where new likes are saved: where the song is from, YouTube Music,
+  Spotify or both (songs are found on the other service when needed)
+- Search: songs show in columns (artist, length, plays) so the whole width is used
+- Settings → Offline music: choose the folder downloaded songs are saved in (MusicNightstand by
+  default); songs already downloaded move with it. Open folder and Use default buttons.
+- Settings → Offline music: "Copy to…" copies all downloaded songs to an SD card, USB stick, phone or
+  another computer, named "Artist - Title.m4a" with the name, artist and cover inside, plus a playlist
+  file. Songs already there are skipped.
+
+### Fixed
+- The bottom player bar: the song sits against the left edge, the controls in the exact middle and
+  the playlist, volume and full-screen buttons against the right edge
+- The playlist menu from the bottom bar opens right above its button
+
 ## 1.2.4 (3 December 2026)
 
 ### New

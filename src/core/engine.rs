@@ -567,17 +567,43 @@ impl Engine {
         self.liked.set(set);
         let (me, t) = (self.clone(), t.clone());
         spawn(move || {
-            let mut ok = false;
-            if let (Some(uri), true) = (&t.spotify_uri, me.spotify.signed_in()) {
-                ok |= me.spotify.set_like(uri, now_liked);
-            }
-            let vid = t.video_id.clone().or_else(|| me.found_video.lock().unwrap().get(&t.id()).cloned());
-            if let (Some(v), true) = (vid, me.yt.signed_in()) {
-                if t.spotify_uri.is_none() || !me.spotify.signed_in() {
-                    ok |= me.yt.set_like(&v, now_liked);
+            // Where to save it: the account chosen in Settings (if signed in), else where the song came from.
+            let (yt_in, sp_in) = (me.yt.signed_in(), me.spotify.signed_in());
+            let (to_yt, to_sp) = match me.prefs.like_target().as_str() {
+                "youtube" if yt_in => (true, false),
+                "spotify" if sp_in => (false, true),
+                "both" if yt_in || sp_in => (yt_in, sp_in),
+                _ => {
+                    let sp = t.spotify_uri.is_some() && sp_in;
+                    (!sp && yt_in, sp)
+                }
+            };
+            let mut saved: Vec<&str> = vec![];
+            let mut missed: Vec<&str> = vec![];
+            if to_sp {
+                // A song from YouTube Music: find it on Spotify first.
+                let uri = t.spotify_uri.clone().or_else(|| me.spotify.find_track(&t.artist, &t.title));
+                match uri {
+                    Some(u) if me.spotify.set_like(&u, now_liked) => saved.push("Spotify"),
+                    _ => missed.push("Spotify"),
                 }
             }
-            me.status.set(if ok { if now_liked { format!("Liked “{}”", t.title) } else { "Removed like".into() } } else { "Couldn't save the like online".into() });
+            if to_yt {
+                // A song from Spotify: find its YouTube Music version first.
+                let vid = t.video_id.clone().or_else(|| me.found_video.lock().unwrap().get(&t.id()).cloned()).or_else(|| me.audio_video_id(&t));
+                match vid {
+                    Some(v) if me.yt.set_like(&v, now_liked) => saved.push("YouTube Music"),
+                    _ => missed.push("YouTube Music"),
+                }
+            }
+            let msg = match (saved.is_empty(), missed.is_empty()) {
+                (false, true) if now_liked => format!("Liked “{}” on {}", t.title, saved.join(" and ")),
+                (false, true) => format!("Removed like on {}", saved.join(" and ")),
+                (false, false) => format!("Saved on {}; couldn't find it on {}", saved.join(" and "), missed.join(" and ")),
+                (true, false) => format!("Couldn't save the like on {}", missed.join(" and ")),
+                (true, true) => "Couldn't save the like online (not signed in)".into(),
+            };
+            me.status.set(msg);
         });
     }
 }
