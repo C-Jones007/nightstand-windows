@@ -1,11 +1,12 @@
-//! The app's brain: your merged library, likes, playlists, genres, finding audio and similar
+//! The app's brain: your merged library, likes, playlists, auto groups, finding audio and similar
 //! songs. Port of the phone's Engine and the C# Engine. Network work runs on worker threads.
 
 use super::log;
 use super::prefs::Prefs;
 use super::prop::Prop;
 use super::spotify::Spotify;
-use super::store::{GenreArtists, Store};
+use super::groups;
+use super::store::Store;
 use super::track::*;
 use super::ytmusic::YtMusic;
 use std::collections::{HashMap, HashSet};
@@ -89,20 +90,7 @@ fn spawn(f: impl FnOnce() + Send + 'static) {
     std::thread::spawn(f);
 }
 
-static SPLIT_ARTISTS: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r",|&| and | x | feat\.?| ft\.?| with ").unwrap());
-static NON_WORD: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"[^\p{L}\p{N}]").unwrap());
 static SAME_NORM: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\(.*?\)|\[.*?]|official.*|lyrics?.*|[^a-z0-9]").unwrap());
-
-fn artists_of(a: &str) -> Vec<String> {
-    let mut out: Vec<String> = vec![];
-    for s in SPLIT_ARTISTS.split(&a.to_lowercase()) {
-        let s = NON_WORD.replace_all(s, "").into_owned();
-        if s.chars().count() >= 2 && !out.contains(&s) {
-            out.push(s);
-        }
-    }
-    out
-}
 
 fn same_song(a: &Track, b: &Track) -> bool {
     let norm = |s: &str| SAME_NORM.replace_all(&s.to_lowercase(), "").into_owned();
@@ -404,61 +392,110 @@ impl Engine {
 
     // ---- Genres --------------------------------------------------------------------------
 
+    /// The auto group playlists ("genre:<name>": Metal, Classics…), in the groups' own order; only groups with 3+ songs.
     fn load_genre_playlists(&self) -> Vec<Playlist> {
         let mut g: Vec<(String, usize)> = self.store.genres().into_iter().filter(|(_, v)| v.len() >= 3).map(|(k, v)| (k, v.len())).collect();
-        g.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        let rank = |name: &str| groups::DEFAULTS.iter().position(|d| d.name == name).unwrap_or(99);
+        g.sort_by(|a, b| rank(&a.0).cmp(&rank(&b.0)).then(a.0.cmp(&b.0)));
         g.into_iter()
             .map(|(k, n)| Playlist { id: format!("genre:{k}"), name: k, art: None, info: format!("Auto • {n} songs"), from_spotify: false })
             .collect()
     }
 
-    /// Keeps the genre playlists up to date (weekly genre pages; sorting your likes every time).
+    /// Sorts today's liked songs into the auto groups from what's saved (quick, no internet).
+    /// Returns how many songs found a group.
+    fn sort_groups(&self, radios: &HashMap<String, Option<groups::RadioInfo>>, related: &HashMap<String, Vec<(String, String)>>) -> usize {
+        let lib = self.library.get();
+        let songs: Vec<groups::Song> =
+            lib.iter().map(|t| groups::Song { id: t.id(), artist: t.artist.clone(), radio: radios.get(&t.id()).and_then(|r| r.as_ref()) }).collect();
+        let sorted = groups::sort(&songs, related);
+        let placed: HashSet<&String> = sorted.iter().flat_map(|(_, ids)| ids).collect();
+        let n = placed.len();
+        self.store.save_genres(&sorted.into_iter().filter(|(_, ids)| !ids.is_empty()).collect());
+        self.genre_playlists.set(self.load_genre_playlists());
+        n
+    }
+
+    /// Keeps the auto groups (Metal, Classics, Evening Jazz…) up to date. Called after every sync:
+    /// 1. sorts your liked songs into the groups at once, from what's saved on this PC;
+    /// 2. asks YouTube Music about each liked song not asked about yet (its radio: the songs YouTube
+    ///    would play next) and each new artist ("Fans might also like"), about one a second, re-sorting
+    ///    as it goes so the groups fill in while it works. The first run for ~1,000 likes takes about
+    ///    half an hour; after that only new likes are looked up.
     pub fn build_genres(self: &Arc<Self>, force: bool) {
         if self.building_genres.swap(true, Ordering::Relaxed) {
             return;
         }
         self.genres_busy.set(true);
-        let mut map = self.store.genre_artists_map();
-        let stale = map.is_empty() || now_ms() - self.prefs.genres_built_at() > 7 * 24 * 3_600_000;
-        if (force || stale) && self.yt.signed_in() && is_online() {
-            let mut fresh: HashMap<String, GenreArtists> = HashMap::new();
-            for c in self.yt.genre_categories().into_iter().take(30) {
-                let mut counts: HashMap<String, i32> = HashMap::new();
-                for pl in self.yt.genre_playlists(&c, 6) {
-                    for t in self.yt.playlist_tracks(&pl, 150) {
-                        for a in artists_of(&t.artist) {
-                            *counts.entry(a).or_default() += 1;
-                        }
-                    }
-                }
-                if !counts.is_empty() {
-                    fresh.insert(c.name.clone(), GenreArtists { color: c.color, artists: counts });
-                }
+        let t0 = Instant::now();
+        let mut radios = self.store.radios();
+        let mut related = self.store.related();
+        if force {
+            radios.retain(|_, r| r.is_some());
+        }
+        let mut placed = self.sort_groups(&radios, &related);
+        log::i("Engine", format!("groups: {placed} of {} liked songs placed from saved data", self.library.get().len()));
+        // Radio for each liked song not looked up yet.
+        let todo: Vec<Track> = self.library.get().into_iter().filter(|t| !radios.contains_key(&t.id())).collect();
+        let mut done = 0;
+        for t in &todo {
+            if !is_online() {
+                break;
             }
-            if !fresh.is_empty() {
-                self.store.save_genre_artists(&fresh);
-                log::i("Engine", format!("genres: read {} genre pages", fresh.len()));
-                map = fresh;
-                self.prefs.set_genres_built_at(now_ms());
+            let found = self.found_video.lock().unwrap().get(&t.id()).cloned();
+            let vid = t.video_id.clone().or(found).or_else(|| self.yt.find_song_track(&t.artist, &t.title).and_then(|x| x.video_id));
+            let Some(vid) = vid else {
+                radios.insert(t.id(), None);
+                continue;
+            };
+            self.found_video.lock().unwrap().insert(t.id(), vid.clone());
+            let Some(info) = self.yt.radio_info(&vid) else { continue }; // no answer: try again next time
+            radios.insert(t.id(), Some(info));
+            done += 1;
+            if done % 25 == 0 {
+                self.store.save_radios(&radios);
+            }
+            if done % 100 == 0 {
+                placed = self.sort_groups(&radios, &related);
+            }
+            std::thread::sleep(Duration::from_millis(1000));
+        }
+        self.store.save_radios(&radios);
+        // "Fans might also like" for each artist of the liked songs.
+        let mut artists: Vec<String> = vec![];
+        for r in radios.values().flatten() {
+            for (_, id) in &r.artists {
+                if !id.is_empty() && !related.contains_key(id) && !artists.contains(id) {
+                    artists.push(id.clone());
+                }
             }
         }
-        if !map.is_empty() {
-            let mut result: HashMap<String, Vec<String>> = HashMap::new();
-            for t in self.library.get() {
-                let mine = artists_of(&t.artist);
-                if mine.is_empty() {
-                    continue;
-                }
-                let mut hits: Vec<(&String, i32)> =
-                    map.iter().map(|(g, ga)| (g, mine.iter().map(|a| ga.artists.get(a).copied().unwrap_or(0)).sum())).filter(|x| x.1 > 0).collect();
-                hits.sort_by(|a, b| b.1.cmp(&a.1));
-                for (g, _) in hits.into_iter().take(2) {
-                    result.entry(g.clone()).or_default().push(t.id());
-                }
+        let mut artists_done = 0;
+        for a in &artists {
+            if !is_online() {
+                break;
             }
-            self.store.save_genres(&result);
-            self.genre_playlists.set(self.load_genre_playlists());
+            let Some(rel) = self.yt.related_artists(a) else { continue };
+            related.insert(a.clone(), rel);
+            artists_done += 1;
+            if artists_done % 25 == 0 {
+                self.store.save_related(&related);
+            }
+            std::thread::sleep(Duration::from_millis(1000));
         }
+        self.store.save_related(&related);
+        if done > 0 || artists_done > 0 {
+            placed = self.sort_groups(&radios, &related);
+        }
+        log::i(
+            "Engine",
+            format!(
+                "groups: looked up {done} songs and {artists_done} artists; {placed} of {} liked songs in {} groups ({} s)",
+                self.library.get().len(),
+                self.genre_playlists.get().len(),
+                t0.elapsed().as_secs()
+            ),
+        );
         self.building_genres.store(false, Ordering::Relaxed);
         self.genres_busy.set(false);
     }

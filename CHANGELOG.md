@@ -3,6 +3,15 @@
 All changes to Nightstand Player for Windows, newest first. Downloads are on the
 [releases page](https://github.com/C-Jones007/nightstand-windows/releases).
 
+## 2026-12-05 18:49
+
+- New: auto playlists now sort your likes into nine groups.
+- New: groups include Barbeque, Metal, Pop, Classics and Evening Jazz.
+- New: also Classical, Worship, Dance and Afrikaans groups.
+- Improved: songs without genre tags now find the right group.
+- Improved: groups learn from what YouTube Music plays together.
+- Improved: groups fill in gradually in the background.
+
 ## 1.2.7 (5 December 2026)
 
 ### New

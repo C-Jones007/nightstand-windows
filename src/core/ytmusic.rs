@@ -80,14 +80,6 @@ fn audio_clients() -> Vec<Client> {
     ]
 }
 
-#[derive(Clone, Debug)]
-pub struct GenreCategory {
-    pub name: String,
-    pub browse_id: String,
-    pub params: String,
-    pub color: i64,
-}
-
 pub struct YtMusic {
     http: Http,
     prefs: Arc<Prefs>,
@@ -234,50 +226,6 @@ impl YtMusic {
         out
     }
 
-    // ---- Genres (Moods & genres page) ----------------------------------------------------
-
-    pub fn genre_categories(&self) -> Vec<GenreCategory> {
-        let Some(res) = self.post("browse", json!({ "browseId": "FEmusic_moods_and_genres" }), None, false) else { return vec![] };
-        let (mut genres, mut all) = (vec![], vec![]);
-        walk(&res, &mut |o| {
-            let Some(grid) = o.get("gridRenderer") else { return };
-            let title = runs(find(grid, "gridHeaderRenderer").and_then(|h| h.get("title")));
-            let Some(Value::Array(items)) = grid.get("items") else { return };
-            for it in items {
-                let Some(b) = it.get("musicNavigationButtonRenderer") else { continue };
-                let name = runs(b.get("buttonText"));
-                let Some(ep) = find(b, "browseEndpoint") else { continue };
-                if name.trim().is_empty() {
-                    continue;
-                }
-                let c = GenreCategory {
-                    name,
-                    browse_id: j::s(ep, "browseId"),
-                    params: j::s(ep, "params"),
-                    color: b.get("solid").map(|s| j::l(s, "leftStripeColor", 0)).unwrap_or(0),
-                };
-                all.push(c.clone());
-                if title.to_lowercase().contains("genre") {
-                    genres.push(c);
-                }
-            }
-        });
-        if genres.is_empty() { all } else { genres }
-    }
-
-    pub fn genre_playlists(&self, c: &GenreCategory, max: usize) -> Vec<String> {
-        let res = self.post("browse", json!({ "browseId": c.browse_id, "params": c.params }), None, false).unwrap_or(Value::Null);
-        let mut out: Vec<String> = vec![];
-        walk(&res, &mut |o| {
-            let Some(r) = o.get("musicTwoRowItemRenderer") else { return };
-            let id = j::path(r, &["navigationEndpoint", "browseEndpoint"]).map(|b| j::s(b, "browseId")).unwrap_or_default();
-            if id.starts_with("VL") && out.len() < max && !out.contains(&id) {
-                out.push(id);
-            }
-        });
-        out
-    }
-
     fn tracks_of(&self, browse_id: &str, max: usize) -> Vec<Track> {
         if !self.signed_in() {
             return vec![];
@@ -336,6 +284,71 @@ impl YtMusic {
             }
         });
         out
+    }
+
+    /// YouTube Music's radio for video_id, with each song's artists, plus the seed song's own artists
+    /// and year: what the auto groups are worked out from. Signed out. None if YouTube didn't answer.
+    pub fn radio_info(&self, video_id: &str) -> Option<super::groups::RadioInfo> {
+        use super::groups::{RadioInfo, RadioItem};
+        let body = json!({
+            "videoId": video_id, "playlistId": format!("RDAMVM{video_id}"),
+            "isAudioOnly": true, "enablePersistentPlaylistPanel": true,
+        });
+        let res = self.post("next", body, None, false)?;
+        let mut seed: Option<(Vec<(String, String)>, Option<i32>)> = None;
+        let mut items: Vec<RadioItem> = vec![];
+        walk(&res, &mut |o| {
+            let Some(r) = o.get("playlistPanelVideoRenderer") else { return };
+            let id = j::s(r, "videoId");
+            if id.is_empty() {
+                return;
+            }
+            let (mut artists, year) = byline(r.get("longBylineText"));
+            if artists.is_empty() {
+                artists = byline(r.get("shortBylineText")).0;
+            }
+            if artists.is_empty() {
+                let name = runs(r.get("shortBylineText"));
+                if !name.trim().is_empty() {
+                    artists.push((name, String::new()));
+                }
+            }
+            if id == video_id {
+                if seed.is_none() {
+                    seed = Some((artists, year));
+                }
+            } else {
+                items.push(RadioItem { video_id: id, artists });
+            }
+        });
+        if seed.is_none() && items.is_empty() {
+            return None;
+        }
+        let (artists, year) = seed.unwrap_or_default();
+        Some(RadioInfo { video_id: video_id.to_string(), artists, year, items })
+    }
+
+    /// The "Fans might also like" artists (name, channel id) on an artist's page; None if it couldn't be read.
+    pub fn related_artists(&self, artist_id: &str) -> Option<Vec<(String, String)>> {
+        let res = self.post("browse", json!({ "browseId": artist_id }), None, false)?;
+        let mut out = vec![];
+        walk(&res, &mut |o| {
+            let Some(c) = o.get("musicCarouselShelfRenderer") else { return };
+            let head = runs(j::path(c, &["header", "musicCarouselShelfBasicHeaderRenderer", "title"]));
+            if !head.to_lowercase().contains("also like") {
+                return;
+            }
+            if let Some(Value::Array(items)) = c.get("contents") {
+                for it in items {
+                    let Some(r) = it.get("musicTwoRowItemRenderer") else { continue };
+                    let id = j::path(r, &["navigationEndpoint", "browseEndpoint"]).map(|b| j::s(b, "browseId")).unwrap_or_default();
+                    if !id.is_empty() {
+                        out.push((runs(r.get("title")), id));
+                    }
+                }
+            }
+        });
+        Some(out)
     }
 
     /// The top song search result for "artist title". Searches signed out.
@@ -627,6 +640,24 @@ fn thumb(o: Option<&Value>) -> Option<String> {
         return None;
     }
     Some(THUMB_SIZE.replace_all(&url, "=w544-h544").into_owned())
+}
+
+/// The artists (name, channel id) and release year in a byline's runs.
+fn byline(o: Option<&Value>) -> (Vec<(String, String)>, Option<i32>) {
+    let (mut artists, mut year) = (vec![], None);
+    if let Some(Value::Array(runs)) = o.and_then(|o| o.get("runs")) {
+        for run in runs {
+            let text = j::s(run, "text").trim().to_string();
+            let b = j::path(run, &["navigationEndpoint", "browseEndpoint"]);
+            let id = b.map(|b| j::s(b, "browseId")).unwrap_or_default();
+            if id.starts_with("UC") || b.map(page_type).as_deref() == Some("MUSIC_PAGE_TYPE_ARTIST") {
+                artists.push((text, id));
+            } else if text.len() == 4 && text.chars().all(|c| c.is_ascii_digit()) {
+                year = text.parse().ok();
+            }
+        }
+    }
+    (artists, year)
 }
 
 fn page_type(browse: &Value) -> String {
