@@ -7,8 +7,9 @@ import { ClockStrip, BigClock, ClockMenu, ClockState, FaceChip, InkDot, SceneRow
 import { SkinState, SkinView } from "skins.slint";
 import { PartyState, PartyChooser, PartyView } from "party.slint";
 import { UpdateState, UpdateCard } from "update.slint";
+import { GroupsPage, GroupTile } from "groups.slint";
 import { SettingsPage, SettingsState, ScheduleView, NightView, SwatchView, OfflineListView } from "settings.slint";
-export { Theme, SearchRow, ClockState, FaceChip, InkDot, SceneRow, SettingsState, ScheduleView, NightView, SwatchView, OfflineListView, SkinState, PartyState, UpdateState }
+export { Theme, GroupTile, SearchRow, ClockState, FaceChip, InkDot, SceneRow, SettingsState, ScheduleView, NightView, SwatchView, OfflineListView, SkinState, PartyState, UpdateState }
 
 export struct SongRow {
     title: string,
@@ -249,6 +250,9 @@ export component AppWindow inherits Window {
     in property <bool> muted;
     in property <[SongRow]> up-next;
     in property <[ListRow]> playlist-rows;
+    in property <[GroupTile]> group-tiles;
+    in property <string> groups-note;
+    callback pick-group(int);
     in property <string> status;
     in-out property <bool> menu-open: false;
     in property <[SearchRow]> search-rows;
@@ -309,6 +313,12 @@ export component AppWindow inherits Window {
                     padding: 6px;
                     spacing: 4px;
                     alignment: start;
+                    NavItem {
+                        icon: Icons.groups;
+                        label: "Moods";
+                        on: page == 3;
+                        clicked => { show-page(3); }
+                    }
                     NavItem {
                         icon: Icons.music;
                         label: "Playing";
@@ -511,6 +521,11 @@ export component AppWindow inherits Window {
                     play-page => { search-play-page(); }
                 }
                 if page == 2: SettingsPage { }
+                if page == 3: GroupsPage {
+                    tiles: group-tiles;
+                    note: groups-note;
+                    pick(i) => { pick-group(i); }
+                }
             }
         }
         // ---- Now playing bar ----

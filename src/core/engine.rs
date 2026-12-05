@@ -60,6 +60,8 @@ pub struct Engine {
     playlists_fetched: AtomicBool,
     prefetching_playlists: AtomicBool,
     building_genres: AtomicBool,
+    /// The playing group has played through (similar songs or the next group follow).
+    pub group_done: AtomicBool,
 }
 
 static ENGINE: OnceLock<Arc<Engine>> = OnceLock::new();
@@ -143,6 +145,7 @@ impl Engine {
             playlists_fetched: AtomicBool::new(false),
             prefetching_playlists: AtomicBool::new(false),
             building_genres: AtomicBool::new(false),
+            group_done: AtomicBool::new(false),
             store,
             http,
             prefs,
@@ -330,6 +333,9 @@ impl Engine {
 
     /// The playlist's songs, shuffled, ready for the player. Blocks.
     pub fn playlist_queue(self: &Arc<Self>, p: &Playlist) -> Vec<Track> {
+        if let Some(name) = p.id.strip_prefix("genre:") {
+            return self.group_queue(name);
+        }
         let ready = self.next_shuffle.lock().unwrap().remove(&p.id);
         let mut order = ready.unwrap_or_else(|| shuffled(&self.playlist_tracks(p)));
         // With no internet, only the songs saved on this PC can play.
@@ -347,6 +353,9 @@ impl Engine {
     }
 
     fn prefetch_playlist(&self, p: &Playlist) {
+        if p.id.starts_with("genre:") {
+            return;
+        }
         if self.next_shuffle.lock().unwrap().contains_key(&p.id) {
             return;
         }
@@ -370,6 +379,9 @@ impl Engine {
     /// More songs for when the queue runs low: the chosen playlist again, or your library.
     pub fn refill_items(&self) -> Vec<Track> {
         if let Some(p) = self.active_playlist.get() {
+            if let Some(name) = p.id.strip_prefix("genre:") {
+                return self.group_queue(name);
+            }
             if let Some(l) = self.playlist_cache.lock().unwrap().get(&p.id) {
                 return shuffled(l);
             }
@@ -394,7 +406,8 @@ impl Engine {
 
     /// The auto group playlists ("genre:<name>": Metal, Classics…), in the groups' own order; only groups with 3+ songs.
     fn load_genre_playlists(&self) -> Vec<Playlist> {
-        let mut g: Vec<(String, usize)> = self.store.genres().into_iter().filter(|(_, v)| v.len() >= 3).map(|(k, v)| (k, v.len())).collect();
+        // Only today's groups (older versions saved other genre names).
+        let mut g: Vec<(String, usize)> = self.store.genres().into_iter().filter(|(k, v)| v.len() >= 3 && groups::severity(k).is_some() && groups::in_season(k)).map(|(k, v)| (k, v.len())).collect();
         let rank = |name: &str| groups::DEFAULTS.iter().position(|d| d.name == name).unwrap_or(99);
         g.sort_by(|a, b| rank(&a.0).cmp(&rank(&b.0)).then(a.0.cmp(&b.0)));
         g.into_iter()
@@ -402,12 +415,35 @@ impl Engine {
             .collect()
     }
 
+    /// A group's songs, wildest first and calmest last (with a little shuffle, so it isn't the same
+    /// order every time). Songs not measured yet count as middling. Offline: only saved songs.
+    pub fn group_queue(&self, name: &str) -> Vec<Track> {
+        let ids = self.store.genres().remove(name).unwrap_or_default();
+        let energy = self.store.energy();
+        let offline = if is_online() { None } else { self.offline.get() };
+        let mut list: Vec<(f32, Track)> = ids
+            .iter()
+            .filter_map(|id| self.track_of(Some(id)))
+            .filter(|t| offline.as_ref().is_none_or(|o| o.local_file(&t.id()).is_some()))
+            .map(|t| (energy.get(&t.id()).copied().unwrap_or(0.5) + (fastrand::f32() - 0.5) * 0.25, t))
+            .collect();
+        list.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        list.into_iter().map(|(_, t)| t).collect()
+    }
+
+    /// The group after this one (one step calmer), or None after the calmest.
+    pub fn next_group(&self, name: &str) -> Option<Playlist> {
+        let all = self.genre_playlists.get();
+        let at = all.iter().position(|p| p.name == name)?;
+        all.get(at + 1).cloned()
+    }
+
     /// Sorts today's liked songs into the auto groups from what's saved (quick, no internet).
     /// Returns how many songs found a group.
     fn sort_groups(&self, radios: &HashMap<String, Option<groups::RadioInfo>>, related: &HashMap<String, Vec<(String, String)>>) -> usize {
         let lib = self.library.get();
         let songs: Vec<groups::Song> =
-            lib.iter().map(|t| groups::Song { id: t.id(), artist: t.artist.clone(), radio: radios.get(&t.id()).and_then(|r| r.as_ref()) }).collect();
+            lib.iter().map(|t| groups::Song { id: t.id(), title: t.title.clone(), artist: t.artist.clone(), radio: radios.get(&t.id()).and_then(|r| r.as_ref()) }).collect();
         let sorted = groups::sort(&songs, related);
         let placed: HashSet<&String> = sorted.iter().flat_map(|(_, ids)| ids).collect();
         let n = placed.len();

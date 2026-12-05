@@ -3,6 +3,17 @@
 All changes to Nightstand Player for Windows, newest first. Downloads are on the
 [releases page](https://github.com/C-Jones007/nightstand-windows/releases).
 
+## 2026-12-06 00:28
+
+- New: the app opens on a Moods page with pictures.
+- New: tap a mood to play its songs, wildest first.
+- New: when a mood ends, the next calmer mood plays.
+- New: 25 moods, from Metal down to Sleep & Ambient.
+- New: Hip-Hop, Latin, K-Pop, Country, Reggae and more moods.
+- New: Christmas mood, shown only in December.
+- New: Korean and Hindi songs find their own moods.
+- Improved: Christmas songs stay out of the other moods.
+
 ## 2026-12-05 23:22
 
 - New: thanks to GetSongBPM.com for song tempo data.

@@ -565,7 +565,12 @@ impl Player {
         let left = g.queue.len() as i32 - g.index - 1;
         let Some(current) = g.queue.get(g.index.max(0) as usize).cloned().filter(|_| g.index >= 0) else { return };
         let level = self.engine.prefs.similar_level();
-        let playlist_mode = self.engine.active_playlist.get().is_some();
+        let active = self.engine.active_playlist.get();
+        // A group (Severity) playlist: its songs first; once it has played through, similar songs
+        // (Settings → Similar songs) or, with "Only my songs", the next calmer group.
+        let group = active.as_ref().and_then(|p| p.id.strip_prefix("genre:").map(String::from));
+        let group_done = group.is_some() && self.engine.group_done.load(Ordering::Relaxed);
+        let playlist_mode = active.is_some() && !group_done;
         let insert_similar = !force && !playlist_mode && level > 0 && current.source != Source::Similar && {
             g.own_since_similar += 1;
             g.own_since_similar >= if level == 2 { 1 } else { 3 }
@@ -576,15 +581,27 @@ impl Player {
         drop(g);
         let me = self.clone();
         spawn(move || {
-            if !is_online() {
+            if let Some(name) = group.as_deref().filter(|_| !group_done && left <= 2) {
+                if level == 0 || !is_online() {
+                    // The next calmer group; after the calmest, the calmest again.
+                    let next = me.engine.next_group(name);
+                    let name = next.as_ref().map(|p| p.name.clone()).unwrap_or_else(|| name.to_string());
+                    if let Some(p) = next {
+                        me.engine.active_playlist.set(Some(p));
+                    }
+                    me.add_to_queue(me.engine.group_queue(&name));
+                    me.publish();
+                    return;
+                }
+                me.engine.group_done.store(true, Ordering::Relaxed);
+            } else if !is_online() {
                 if left <= 2 {
                     if let Some(off) = me.engine.offline.get() {
                         me.add_to_queue(shuffled(&off.tracks()));
                     }
                 }
                 return;
-            }
-            if playlist_mode {
+            } else if playlist_mode {
                 if left <= 2 {
                     me.add_to_queue(me.engine.refill_items());
                 }
@@ -603,7 +620,12 @@ impl Player {
                 spawn(move || m2.prefetch_next());
             }
             if left <= 2 || force {
-                let more = if level == 0 || similar.len() < 3 { me.engine.shuffled_library().into_iter().take(25).collect() } else { similar.into_iter().skip(1).take(10).collect() };
+                // After a group: the group's songs again (with similar songs mixed in), else your library.
+                let own = || match group.as_deref() {
+                    Some(name) => shuffled(&me.engine.group_queue(name)).into_iter().take(25).collect(),
+                    None => me.engine.shuffled_library().into_iter().take(25).collect(),
+                };
+                let more = if level == 0 || similar.len() < 3 { own() } else { similar.into_iter().skip(1).take(10).collect() };
                 me.add_to_queue(more);
             }
             me.publish();

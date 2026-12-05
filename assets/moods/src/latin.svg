@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffb02e"/><stop offset="0.55" stop-color="#ff5a3a"/><stop offset="1" stop-color="#b81e4a"/></linearGradient>
+<radialGradient id="mr" cx="35%" cy="35%" r="65%"><stop offset="0" stop-color="#7affc0"/><stop offset="1" stop-color="#0a8a5a"/></radialGradient>
+<radialGradient id="mr2" cx="35%" cy="35%" r="65%"><stop offset="0" stop-color="#ffe77a"/><stop offset="1" stop-color="#e09a00"/></radialGradient></defs>
+<rect width="512" height="512" fill="url(#bg)"/>
+<path d="M0 40 Q128 80 256 40 Q384 80 512 40" fill="none" stroke="#5a2a10" stroke-width="3"/>
+<g><path d="M20 46 L60 56 L44 96 Z" fill="#19c3e3"/><path d="M80 60 L120 64 L102 104 Z" fill="#ffe14a"/><path d="M140 64 L180 62 L162 102 Z" fill="#ff3fa0"/><path d="M200 56 L240 46 L222 88 Z" fill="#7aff7a"/>
+<path d="M272 46 L312 56 L296 96 Z" fill="#19c3e3"/><path d="M332 60 L372 64 L354 104 Z" fill="#ffe14a"/><path d="M392 64 L432 62 L414 102 Z" fill="#ff3fa0"/><path d="M452 56 L492 46 L474 88 Z" fill="#7aff7a"/></g>
+<g transform="rotate(-28 200 300)"><rect x="190" y="300" width="22" height="160" rx="10" fill="#6a3a12"/><ellipse cx="201" cy="250" rx="62" ry="76" fill="url(#mr)"/>
+<g stroke="#ffffff" stroke-width="6" fill="none" opacity="0.8"><path d="M150 230 Q201 210 252 230"/><path d="M146 262 Q201 242 256 262"/></g></g>
+<g transform="rotate(28 312 300)"><rect x="301" y="300" width="22" height="160" rx="10" fill="#6a3a12"/><ellipse cx="312" cy="250" rx="62" ry="76" fill="url(#mr2)"/>
+<g stroke="#ff3fa0" stroke-width="6" fill="none" opacity="0.8"><path d="M261 230 Q312 210 363 230"/><path d="M257 262 Q312 242 367 262"/></g></g>
+<g transform="translate(256 430)"><g fill="#ff2a6a"><ellipse cx="0" cy="-26" rx="16" ry="28"/><ellipse cx="0" cy="-26" rx="16" ry="28" transform="rotate(72)"/><ellipse cx="0" cy="-26" rx="16" ry="28" transform="rotate(144)"/><ellipse cx="0" cy="-26" rx="16" ry="28" transform="rotate(216)"/><ellipse cx="0" cy="-26" rx="16" ry="28" transform="rotate(288)"/></g><circle r="9" fill="#ffe14a"/></g>
+<g fill="#ffffff" opacity="0.9"><circle cx="70" cy="200" r="4"/><circle cx="450" cy="190" r="5"/><circle cx="430" cy="300" r="3"/><circle cx="80" cy="330" r="3"/></g>
+</svg>

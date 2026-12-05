@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8fd8ff"/><stop offset="1" stop-color="#e6f7ff"/></linearGradient></defs>
+<rect width="512" height="512" fill="url(#sky)"/>
+<g fill="none" stroke-width="22"><path d="M40 380 A216 216 0 0 1 472 380" stroke="#ff4a4a"/><path d="M62 380 A194 194 0 0 1 450 380" stroke="#ff9a2a"/><path d="M84 380 A172 172 0 0 1 428 380" stroke="#ffe14a"/>
+<path d="M106 380 A150 150 0 0 1 406 380" stroke="#4ad06a"/><path d="M128 380 A128 128 0 0 1 384 380" stroke="#3a9aff"/><path d="M150 380 A106 106 0 0 1 362 380" stroke="#9a5aff"/></g>
+<g fill="#ffffff"><ellipse cx="70" cy="370" rx="60" ry="26"/><ellipse cx="110" cy="352" rx="40" ry="26"/><ellipse cx="440" cy="370" rx="60" ry="26"/><ellipse cx="400" cy="352" rx="40" ry="26"/></g>
+<path d="M0 420 C150 400 350 430 512 410 L512 512 L0 512 Z" fill="#6ad06a"/>
+<g stroke="#2a2a2a" stroke-width="3"><rect x="160" y="420" width="60" height="60" rx="6" fill="#ff4a4a"/><rect x="226" y="420" width="60" height="60" rx="6" fill="#3a9aff"/><rect x="192" y="356" width="60" height="60" rx="6" fill="#ffe14a"/></g>
+<g font-family="Arial Black, Arial" font-weight="900" font-size="40" fill="#ffffff" text-anchor="middle"><text x="190" y="465">A</text><text x="256" y="465">B</text><text x="222" y="401" fill="#ff4a4a">C</text></g>
+<g><line x1="380" y1="210" x2="360" y2="440" stroke="#666" stroke-width="2"/><ellipse cx="380" cy="170" rx="34" ry="42" fill="#ff4fa0"/><path d="M374 210 l12 0 l-6 10 z" fill="#ff4fa0"/>
+<line x1="440" y1="236" x2="400" y2="440" stroke="#666" stroke-width="2"/><ellipse cx="440" cy="200" rx="30" ry="38" fill="#ffe14a"/>
+<ellipse cx="370" cy="155" rx="8" ry="12" fill="#ffffff" opacity="0.6"/></g>
+</svg>
