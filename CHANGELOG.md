@@ -3,6 +3,22 @@
 All changes to Nightstand Player for Windows, newest first. Downloads are on the
 [releases page](https://github.com/C-Jones007/nightstand-windows/releases).
 
+## 1.2.6 (5 December 2026)
+
+### New
+- The artist names under the playing song (bottom bar and Playing page) are links: click one to open
+  that artist's page in Search
+- Artist pages: About shows 4 lines with See more / See less
+- Christmas clock picture (snow, a tree with twinkling lights) and Christmas colours, every December
+- Halloween clock picture (moon, bats, glowing pumpkins) and Halloween colours, every October
+- When the month ends, anyone using them goes back to what they used before
+- Under the Sea: a special theme unlocked with a code: ocean colours and a moving reef behind the
+  clock (fish, seaweed, coral, bubbles)
+
+### Fixed
+- "Press play to shuffle your library" shows again under "Nothing playing" in the bottom bar
+- Artist pages: the banner and About scroll away with the page, so the songs get the room
+
 ## 1.2.5 (4 December 2026)
 
 ### New
