@@ -33,34 +33,111 @@ pub struct SongGroup {
     pub examples: &'static [&'static str],
 }
 
+/// The groups in Severity order: 1 is the wildest (Metal), the last the calmest (Sleep & Ambient). When a group
+/// has played through with "Only my songs", the next (calmer) group follows.
 pub const DEFAULTS: &[SongGroup] = &[
-    SongGroup { name: "Barbeque", examples: &["Don Williams", "Kenny Rogers", "Dolly Parton", "Alan Jackson", "Vince Gill", "John Denver",
-        "Jimmy Buffett", "Smokie", "Lynyrd Skynyrd", "Uncle Kracker", "UB40", "Kool & The Gang", "Bob Marley & The Wailers", "Shaggy"] },
     SongGroup { name: "Metal", examples: &["Devin Townsend", "Devin Townsend Project", "Katatonia", "Dream Theater", "Opeth", "Soen",
         "Nightwish", "Within Temptation", "Haken", "Epica", "Delain", "Xandria", "Stratovarius", "Amaranthe", "Battle Beast", "Leprous",
         "Swallow the Sun", "Ozzy Osbourne"] },
+    SongGroup { name: "Rock", examples: &["Soundgarden", "Pearl Jam", "Nirvana", "Evanescence", "Alter Bridge", "Creed", "Muse",
+        "Lifehouse", "Nickelback", "Incubus", "3 Doors Down", "Lenny Kravitz", "Foo Fighters", "Linkin Park", "Red Hot Chili Peppers"] },
+    SongGroup { name: "Hip-Hop & Rap", examples: &["Eminem", "Drake", "Kendrick Lamar", "Jay-Z", "50 Cent", "Snoop Dogg", "Kanye West",
+        "Travis Scott", "Nelly", "Lil Wayne", "2Pac", "The Notorious B.I.G.", "Nas", "J. Cole", "Macklemore", "Dr. Dre", "Nicki Minaj",
+        "M.C. Hammer", "The Black Eyed Peas", "Akon", "Timbaland", "LMFAO", "Flo Rida", "K'NAAN"] },
     SongGroup { name: "Pop", examples: &["Ariana Grande", "Taylor Swift", "Bruno Mars", "Dua Lipa", "Ed Sheeran", "Katy Perry",
-        "Harry Styles", "Lady Gaga", "Charlie Puth", "Imagine Dragons", "One Direction", "Maroon 5", "Sabrina Carpenter"] },
+        "Harry Styles", "Lady Gaga", "Charlie Puth", "Imagine Dragons", "One Direction", "Maroon 5", "Sabrina Carpenter",
+        "Michael Jackson", "Madonna", "Dido", "Sarah McLachlan", "Sinéad O'Connor"] },
+    SongGroup { name: "K-Pop", examples: &["BTS", "BLACKPINK", "TWICE", "Stray Kids", "SEVENTEEN", "NewJeans", "EXO", "Red Velvet", "IVE",
+        "aespa", "ITZY", "BIGBANG", "Jung Kook", "PSY", "LE SSERAFIM"] },
+    SongGroup { name: "Dance", examples: &["Armin van Buuren", "Tiësto", "Alan Walker", "Swedish House Mafia", "David Guetta",
+        "Sam Feldt", "Dr. Alban", "Steve Aoki", "Schiller", "Bryan Kearney", "Protoculture", "Alok"] },
+    SongGroup { name: "Latin", examples: &["Shakira", "Bad Bunny", "J Balvin", "Daddy Yankee", "Luis Fonsi", "Enrique Iglesias",
+        "Ricky Martin", "Marc Anthony", "Romeo Santos", "Karol G", "Ozuna", "Maluma", "Anitta", "Rosalía", "Gloria Estefan", "Juanes",
+        "Carlos Vives", "Pitbull"] },
+    SongGroup { name: "Indie & Alternative", examples: &["Coldplay", "Radiohead", "Keane", "The Killers", "Arctic Monkeys",
+        "Florence + The Machine", "The Cardigans", "The Verve", "Snow Patrol", "Kings of Leon", "Bastille", "Tame Impala", "The Strokes",
+        "Vampire Weekend", "Placebo"] },
+    SongGroup { name: "R&B & Soul", examples: &["Alicia Keys", "Beyoncé", "Usher", "John Legend", "Marvin Gaye", "Aretha Franklin",
+        "Bill Withers", "Stevie Wonder", "The Weeknd", "SZA", "Toni Braxton", "Mary J. Blige", "Ne-Yo", "Luther Vandross", "Al Green",
+        "Otis Redding", "James Brown"] },
+    SongGroup { name: "Barbeque", examples: &["Don Williams", "Kenny Rogers", "Dolly Parton", "Alan Jackson", "Vince Gill", "John Denver",
+        "Jimmy Buffett", "Smokie", "Lynyrd Skynyrd", "Uncle Kracker", "UB40", "Kool & The Gang", "Bob Marley & The Wailers", "Shaggy"] },
+    SongGroup { name: "Country", examples: &["Garth Brooks", "Luke Combs", "Carrie Underwood", "Shania Twain", "Johnny Cash",
+        "Willie Nelson", "Chris Stapleton", "Morgan Wallen", "Blake Shelton", "Tim McGraw", "Keith Urban", "Brad Paisley", "George Strait",
+        "Zach Bryan", "Reba McEntire"] },
+    SongGroup { name: "Reggae & Island", examples: &["Peter Tosh", "Jimmy Cliff", "Sean Paul", "Damian Marley", "Ziggy Marley",
+        "Toots & The Maytals", "Inner Circle", "Steel Pulse", "Burning Spear", "Rebelution", "SOJA", "Iration", "Dennis Brown",
+        "Gregory Isaacs"] },
+    SongGroup { name: "Bollywood", examples: &["Arijit Singh", "Shreya Ghoshal", "A.R. Rahman", "Lata Mangeshkar", "Kishore Kumar",
+        "Sonu Nigam", "Neha Kakkar", "Atif Aslam", "Pritam", "Udit Narayan", "Alka Yagnik", "Vishal-Shekhar", "Shankar-Ehsaan-Loy",
+        "Jubin Nautiyal"] },
+    SongGroup { name: "Afrikaans", examples: &["Koos Du Plessis", "Johannes Kerkorrel", "Laurika Rauch", "Anneli Van Rooyen",
+        "Mel Botes", "Strahan", "KernHart", "Tol & Tol", "Bright Blue", "Mango Groove"] },
+    SongGroup { name: "French", examples: &["Édith Piaf", "Stromae", "Charles Aznavour", "Zaz", "Indila", "Christophe Maé", "Jacques Brel",
+        "Serge Gainsbourg", "Mylène Farmer", "Joe Dassin", "Patricia Kaas", "Vianney", "Angèle", "Kendji Girac", "Francis Cabrel"] },
     SongGroup { name: "Classics", examples: &["Eric Clapton", "Dire Straits", "Mark Knopfler", "Sting", "Queen", "Neil Young",
         "The Police", "Chris Rea", "Bon Jovi", "Tears For Fears", "Crowded House", "Journey", "Boston", "Supertramp", "Foreigner",
         "Def Leppard", "Chicago", "Christopher Cross"] },
-    SongGroup { name: "Classical", examples: &["Vangelis", "Enya", "Sarah Brightman", "London Symphony Orchestra", "Zbigniew Preisner",
-        "Hans Zimmer", "Gregorian", "Thomas Bergersen", "Secret Garden", "Ennio Morricone", "Maire Brennan", "Libera", "Gabriel Yared",
-        "Alan Silvestri", "Maurice Jarre", "Howard Shore"] },
-    SongGroup { name: "Evening Jazz", examples: &["Katie Melua", "Eva Cassidy", "Norah Jones", "Diana Krall", "Catherine Russell",
-        "Lisa Ekdahl", "Michael Bublé", "Nat King Cole", "Dean Martin"] },
+    SongGroup { name: "Kids & Family", examples: &["Cocomelon", "Super Simple Songs", "Pinkfong", "The Wiggles", "Raffi",
+        "Little Baby Bum", "KIDZ BOP Kids", "Laurie Berkner", "Sesame Street", "Barney", "Kids Learning Tube", "The Kiboomers"] },
+    // Christmas songs are found by their titles (see title_mood); the mood shows in December only.
+    SongGroup { name: "Christmas", examples: &[] },
     SongGroup { name: "Worship", examples: &["Leeland", "Tasha Layton", "Elevation Worship", "Bethel Music", "Chris Tomlin",
         "Phil Wickham", "Brandon Lake", "Elle Limebear", "Will Reagan", "Chris Renzema", "CityAlight", "MercyMe", "Newsboys",
         "Maverick City Music", "Lauren Daigle"] },
-    SongGroup { name: "Dance", examples: &["Armin van Buuren", "Tiësto", "Alan Walker", "Swedish House Mafia", "David Guetta",
-        "Sam Feldt", "Dr. Alban", "Steve Aoki", "Schiller", "Bryan Kearney", "Protoculture", "Alok"] },
-    SongGroup { name: "Afrikaans", examples: &["Koos Du Plessis", "Johannes Kerkorrel", "Laurika Rauch", "Anneli Van Rooyen",
-        "Mel Botes", "Strahan", "KernHart", "Tol & Tol", "Bright Blue", "Mango Groove"] },
+    SongGroup { name: "Folk & Acoustic", examples: &["Cat Stevens", "Simon & Garfunkel", "Bob Dylan", "Joni Mitchell", "Mumford & Sons",
+        "The Lumineers", "Jack Johnson", "Iron & Wine", "Damien Rice", "Passenger", "Of Monsters and Men", "Fleet Foxes", "Nick Drake",
+        "James Taylor", "Shawn Phillips", "Art Garfunkel", "Yusuf / Cat Stevens"] },
+    SongGroup { name: "Love Songs", examples: &["Céline Dion", "Whitney Houston", "Lionel Richie", "Leona Lewis", "Westlife",
+        "Boyz II Men", "Richard Marx", "Mariah Carey", "Michael Bolton", "Ronan Keating", "Calum Scott", "James Blunt", "Chris Isaak",
+        "Bryan Adams"] },
+    SongGroup { name: "Evening Jazz", examples: &["Katie Melua", "Eva Cassidy", "Norah Jones", "Diana Krall", "Catherine Russell",
+        "Lisa Ekdahl", "Michael Bublé", "Nat King Cole", "Dean Martin"] },
+    SongGroup { name: "Lo-fi & Focus", examples: &["Lofi Girl", "ChilledCow", "Chillhop Music", "Nujabes", "Jinsang", "Idealism", "Kupla",
+        "Philanthrope", "Tomppabeats", "Lofi Fruits Music", "Chillhop Raccoon"] },
+    SongGroup { name: "Classical", examples: &["Vangelis", "Enya", "Sarah Brightman", "London Symphony Orchestra", "Zbigniew Preisner",
+        "Hans Zimmer", "Gregorian", "Thomas Bergersen", "Secret Garden", "Ennio Morricone", "Maire Brennan", "Libera", "Gabriel Yared",
+        "Alan Silvestri", "Maurice Jarre", "Howard Shore"] },
+    SongGroup { name: "Sleep & Ambient", examples: &["Brian Eno", "Marconi Union", "Max Richter", "Ólafur Arnalds", "Hammock",
+        "Stars of the Lid", "Liquid Mind", "Steven Halpern", "Deuter", "Kitaro", "Jon Hopkins", "Nils Frahm"] },
 ];
+
+/// A group's Severity: 1 for the wildest group, counting up to the calmest (None: not a group).
+pub fn severity(name: &str) -> Option<usize> {
+    DEFAULTS.iter().position(|g| g.name == name).map(|i| i + 1)
+}
+
+/// True if the mood is shown today (Christmas only in December).
+pub fn in_season(name: &str) -> bool {
+    use chrono::Datelike;
+    name != "Christmas" || chrono::Local::now().month() == 12
+}
+
+static CHRISTMAS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(
+        r"(?i)christmas|xmas|santa claus|jingle bell|silent night|holy night|rudolph|sleigh ride|mistletoe|feliz navidad|little drummer|hark the herald|joy to the world|deck the hall|away in a manger|o come all ye|let it snow|winter wonderland|the first noel|o christmas tree|frosty the snowman|we three kings",
+    )
+    .unwrap()
+});
+
+/// A mood the song's title alone tells: Christmas songs, Korean titles (K-Pop), Hindi titles (Bollywood).
+/// A Christmas song goes only in Christmas, so it never plays in the other moods.
+pub fn title_mood(title: &str) -> Option<&'static str> {
+    if CHRISTMAS.is_match(title) {
+        Some("Christmas")
+    } else if title.chars().any(|c| ('\u{AC00}'..='\u{D7AF}').contains(&c)) {
+        Some("K-Pop")
+    } else if title.chars().any(|c| ('\u{0900}'..='\u{097F}').contains(&c)) {
+        Some("Bollywood")
+    } else {
+        None
+    }
+}
 
 /// A liked song, with what YouTube Music said about it (None = not looked up yet).
 pub struct Song<'a> {
     pub id: String,
+    pub title: String,
     pub artist: String,
     pub radio: Option<&'a RadioInfo>,
 }
@@ -148,10 +225,9 @@ pub fn sort(songs: &[Song], related: &HashMap<String, Vec<(String, String)>>) ->
                 Some(r) if !r.artists.is_empty() => r.artists.clone(),
                 _ => split_artists(&s.artist).into_iter().map(|a| (a, String::new())).collect(),
             };
-            let starter = arts
-                .iter()
-                .find_map(|(n, _)| seed.get(&norm(n)))
-                .or_else(|| split_artists(&s.artist).iter().find_map(|a| seed.get(&norm(a))))
+            let starter = title_mood(&s.title)
+                .or_else(|| arts.iter().find_map(|(n, _)| seed.get(&norm(n)).copied()))
+                .or_else(|| split_artists(&s.artist).iter().find_map(|a| seed.get(&norm(a)).copied()))
                 .map(|g| g.to_string());
             S {
                 id: s.id.clone(),

@@ -1,0 +1,155 @@
+// The Moods page: the auto groups (moods) as tiles, each with its own picture, wildest first.
+// Opens first when the app starts; a click plays that group.
+
+import { Theme, Icons, Icon } from "theme.slint";
+
+export struct GroupTile {
+    name: string,
+    level: int,
+    info: string,
+    playing: bool,
+}
+
+// Each mood's own picture.
+global MoodArt {
+    public pure function picture(name: string) -> image {
+        return name == "Metal" ? @image-url("../assets/moods/metal.png")
+            : name == "Rock" ? @image-url("../assets/moods/rock.png")
+            : name == "Hip-Hop & Rap" ? @image-url("../assets/moods/hip-hop.png")
+            : name == "Pop" ? @image-url("../assets/moods/pop.png")
+            : name == "K-Pop" ? @image-url("../assets/moods/k-pop.png")
+            : name == "Dance" ? @image-url("../assets/moods/dance.png")
+            : name == "Latin" ? @image-url("../assets/moods/latin.png")
+            : name == "Indie & Alternative" ? @image-url("../assets/moods/indie.png")
+            : name == "R&B & Soul" ? @image-url("../assets/moods/rnb.png")
+            : name == "Barbeque" ? @image-url("../assets/moods/barbeque.png")
+            : name == "Country" ? @image-url("../assets/moods/country.png")
+            : name == "Reggae & Island" ? @image-url("../assets/moods/reggae.png")
+            : name == "Bollywood" ? @image-url("../assets/moods/bollywood.png")
+            : name == "Afrikaans" ? @image-url("../assets/moods/afrikaans.png")
+            : name == "French" ? @image-url("../assets/moods/french.png")
+            : name == "Classics" ? @image-url("../assets/moods/classics.png")
+            : name == "Kids & Family" ? @image-url("../assets/moods/kids.png")
+            : name == "Christmas" ? @image-url("../assets/moods/christmas.png")
+            : name == "Worship" ? @image-url("../assets/moods/worship.png")
+            : name == "Folk & Acoustic" ? @image-url("../assets/moods/folk.png")
+            : name == "Love Songs" ? @image-url("../assets/moods/love.png")
+            : name == "Evening Jazz" ? @image-url("../assets/moods/evening-jazz.png")
+            : name == "Lo-fi & Focus" ? @image-url("../assets/moods/lofi.png")
+            : name == "Sleep & Ambient" ? @image-url("../assets/moods/sleep.png")
+            : @image-url("../assets/moods/classical.png");
+    }
+}
+
+component Tile inherits Rectangle {
+    in property <GroupTile> t;
+    callback clicked();
+    border-radius: 14px;
+    clip: true;
+    background: Theme.surface;
+    border-width: t.playing ? 3px : 0px;
+    border-color: Theme.accent;
+    drop-shadow-blur: ta.has-hover ? 16px : 6px;
+    drop-shadow-color: #00000060;
+    Image {
+        width: parent.width;
+        height: parent.height;
+        source: MoodArt.picture(t.name);
+        image-fit: cover;
+    }
+    // A dark fade at the bottom for the name.
+    Rectangle {
+        y: parent.height * 0.45;
+        height: parent.height * 0.55;
+        background: @linear-gradient(180deg, #00000000 0%, #000000d0 75%);
+    }
+    // Severity number, top left.
+    Rectangle {
+        x: 10px;
+        y: 10px;
+        width: 30px;
+        height: 30px;
+        border-radius: 15px;
+        background: Theme.accent;
+        Text {
+            text: t.level;
+            color: white;
+            font-size: 14px;
+            font-weight: 700;
+        }
+    }
+    VerticalLayout {
+        padding: 14px;
+        alignment: end;
+        spacing: 2px;
+        Text {
+            text: t.name;
+            color: white;
+            font-size: 21px;
+            font-weight: 700;
+            overflow: elide;
+        }
+        Text {
+            text: t.info;
+            color: #ffffffc0;
+            font-size: 12px;
+            overflow: elide;
+        }
+    }
+    // Hover: a play button in the middle.
+    Rectangle {
+        width: 54px;
+        height: 54px;
+        border-radius: 27px;
+        background: Theme.accent;
+        opacity: ta.has-hover ? 1 : 0;
+        animate opacity { duration: 120ms; }
+        Icon {
+            text: t.playing ? Icons.music : Icons.play;
+            color: white;
+            font-size: 22px;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component GroupsPage inherits Rectangle {
+    in property <[GroupTile]> tiles;
+    in property <string> note;
+    callback pick(int);
+    // Tiles per row, and their size, from the page width.
+    property <int> cols: max(1, floor((self.width - 48px) / 230px));
+    property <length> gap: 18px;
+    property <length> size: (self.width - 56px - (cols - 1) * gap) / cols;
+    Flickable {
+        viewport-height: 110px + ceil(tiles.length / cols) * (size + gap);
+        Text {
+            x: 28px;
+            y: 24px;
+            text: "Moods";
+            color: Theme.text;
+            font-size: 26px;
+            font-weight: 700;
+        }
+        Text {
+            x: 28px;
+            y: 62px;
+            width: parent.width - 56px;
+            text: note != "" ? note : "Wildest first, calmest last. Pick one to play it; then the music carries on, calmer and calmer.";
+            color: Theme.muted;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+        for t[i] in tiles: Tile {
+            x: 28px + mod(i, cols) * (size + gap);
+            y: 104px + floor(i / cols) * (size + gap);
+            width: size;
+            height: size;
+            t: t;
+            clicked => { root.pick(i); }
+        }
+    }
+}

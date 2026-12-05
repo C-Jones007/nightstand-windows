@@ -20,7 +20,7 @@ pub mod taskbar;
 use crate::audio::player::{player, NowState};
 use crate::core::engine::engine;
 use crate::core::track::{Playlist, Source, Track};
-use crate::{AppWindow, ListRow, SongRow, Theme};
+use crate::{AppWindow, GroupTile, ListRow, SongRow, Theme};
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel, Weak};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -33,6 +33,8 @@ thread_local! {
     static COVERS: RefCell<HashMap<String, Image>> = RefCell::new(HashMap::new());
     /// What each row of the playlist menu does.
     static MENU: RefCell<Vec<MenuAction>> = const { RefCell::new(vec![]) };
+    /// The groups shown on the Groups page, in tile order.
+    static GROUPS: RefCell<Vec<Playlist>> = const { RefCell::new(vec![]) };
     /// Covers that could not be shown (so they are not fetched again and again).
     static BAD_COVERS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
 }
@@ -122,6 +124,13 @@ pub fn run(start: String) -> Result<(), slint::PlatformError> {
     taskbar::set_enabled(crate::core::engine::engine().prefs.taskbar_player());
     night(&ui);
     watch(&ui);
+    build_groups(&ui);
+    // Sort the likes into groups (quick from what's saved; new likes are looked up in the background).
+    std::thread::spawn(|| engine().build_genres(false));
+    // The app opens on the Groups page (when nothing is playing yet).
+    if player().now.get().track.is_none() {
+        ui.set_page(3);
+    }
     ui.set_volume(player().volume() as f32);
     // The volume can also change from the taskbar player (slider or wheel): keep the bar in step.
     let volume_follow = slint::Timer::default();
@@ -263,6 +272,7 @@ fn wire(ui: &AppWindow) {
                 ui.set_menu_open(false);
                 std::thread::spawn(move || {
                     let e = engine();
+                    e.group_done.store(false, std::sync::atomic::Ordering::Relaxed);
                     let items = e.playlist_queue(&pl);
                     if items.is_empty() {
                         e.status.set(format!("“{}” has no songs I can play", pl.name));
@@ -274,7 +284,55 @@ fn wire(ui: &AppWindow) {
             }
         }
     });
+    let weak = ui.as_weak();
+    ui.on_pick_group(move |i| {
+        let Some(ui) = weak.upgrade() else { return };
+        let Some(pl) = GROUPS.with(|g| g.borrow().get(i as usize).cloned()) else { return };
+        ui.set_page(0);
+        std::thread::spawn(move || play_group(pl));
+    });
     let _ = p;
+}
+
+/// Plays a group from its wildest song to its calmest.
+fn play_group(pl: Playlist) {
+    let e = engine();
+    let items = e.playlist_queue(&pl);
+    if items.is_empty() {
+        e.status.set(format!("“{}” has no songs I can play", pl.name));
+        return;
+    }
+    e.group_done.store(false, std::sync::atomic::Ordering::Relaxed);
+    e.active_playlist.set(Some(pl));
+    player().set_queue(items, 0, true);
+}
+
+/// The Moods page: one tile per mood (Severity order) with its own picture.
+fn build_groups(ui: &AppWindow) {
+    let e = engine();
+    let groups = e.genre_playlists.get();
+    let active = e.active_playlist.get().map(|p| p.id);
+    let tiles: Vec<GroupTile> = groups
+        .iter()
+        .map(|pl| {
+            GroupTile {
+                name: pl.name.clone().into(),
+                level: crate::core::groups::severity(&pl.name).unwrap_or(0) as i32,
+                info: pl.info.replace("Auto • ", "").into(),
+                playing: active.as_deref() == Some(pl.id.as_str()),
+            }
+        })
+        .collect();
+    let note = if !tiles.is_empty() {
+        ""
+    } else if e.genres_busy.get() {
+        "Sorting your likes into moods… The tiles appear here as the moods fill up."
+    } else {
+        "No moods yet. Open Playlists → “Resync playlists & moods” to sort your likes (about half an hour the first time)."
+    };
+    GROUPS.with(|g| *g.borrow_mut() = groups);
+    ui.set_groups_note(note.into());
+    ui.set_group_tiles(ModelRc::new(VecModel::from(tiles)));
 }
 
 fn build_menu(ui: &AppWindow) {
@@ -295,11 +353,11 @@ fn build_menu(ui: &AppWindow) {
     } else if e.playlists_loading.get() {
         "Reading your playlists"
     } else if e.genres_busy.get() {
-        "Sorting your likes into groups"
+        "Sorting your likes into moods"
     } else {
-        "Gets your latest likes, playlists and groups"
+        "Gets your latest likes, playlists and moods"
     };
-    rows.push(row("action", if working { "Syncing…" } else { "Resync playlists & groups" }, info, Image::default(), false, !working));
+    rows.push(row("action", if working { "Syncing…" } else { "Resync playlists & moods" }, info, Image::default(), false, !working));
     actions.push(MenuAction::Resync);
     let active = e.active_playlist.get();
     rows.push(row("row", "No playlist", "Your liked songs + similar songs", Image::default(), active.is_none(), true));
@@ -312,7 +370,7 @@ fn build_menu(ui: &AppWindow) {
     let groups: [(&str, Vec<Playlist>); 3] = [
         ("YouTube Music", pls.iter().filter(|p| !p.from_spotify).cloned().collect()),
         ("Spotify", pls.iter().filter(|p| p.from_spotify).cloned().collect()),
-        ("Groups (auto)", e.genre_playlists.get()),
+        ("Moods", e.genre_playlists.get()),
     ];
     let weak = ui.as_weak();
     for (label, group) in groups {
@@ -380,6 +438,22 @@ fn watch(ui: &AppWindow) {
     }
     let weak = ui.as_weak();
     engine().playlists.on_change(move |_| refresh_menu(&weak));
+    // The Groups page follows the groups and what is playing.
+    let weak = ui.as_weak();
+    engine().genre_playlists.on_change(move |_| refresh_groups(&weak));
+    let weak = ui.as_weak();
+    engine().active_playlist.on_change(move |_| refresh_groups(&weak));
+    let weak = ui.as_weak();
+    engine().genres_busy.on_change(move |_| refresh_groups(&weak));
+}
+
+fn refresh_groups(weak: &Weak<AppWindow>) {
+    let w = weak.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = w.upgrade() {
+            build_groups(&ui);
+        }
+    });
 }
 
 fn refresh_menu(weak: &Weak<AppWindow>) {

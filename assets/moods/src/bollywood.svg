@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 512 512">
+<defs><radialGradient id="bg" cx="50%" cy="45%" r="75%"><stop offset="0" stop-color="#ff4fa0"/><stop offset="0.6" stop-color="#b0127a"/><stop offset="1" stop-color="#4a0638"/></radialGradient>
+<radialGradient id="fl" cx="50%" cy="60%" r="50%"><stop offset="0" stop-color="#fff6c8"/><stop offset="0.5" stop-color="#ffb43d"/><stop offset="1" stop-color="#ff6a1a" stop-opacity="0"/></radialGradient>
+<ellipse id="p" cx="0" cy="-180" rx="14" ry="26"/></defs>
+<rect width="512" height="512" fill="url(#bg)"/>
+<g fill="none" stroke="#ffd27a" stroke-opacity="0.35" stroke-width="3"><circle cx="256" cy="256" r="200"/><circle cx="256" cy="256" r="150"/></g>
+<g transform="translate(256 256)" fill="#ffd27a" opacity="0.4">
+<use href="#p"/><use href="#p" transform="rotate(30)"/><use href="#p" transform="rotate(60)"/><use href="#p" transform="rotate(90)"/><use href="#p" transform="rotate(120)"/><use href="#p" transform="rotate(150)"/><use href="#p" transform="rotate(180)"/><use href="#p" transform="rotate(210)"/><use href="#p" transform="rotate(240)"/><use href="#p" transform="rotate(270)"/><use href="#p" transform="rotate(300)"/><use href="#p" transform="rotate(330)"/></g>
+<g fill="#ff9a1a"><circle cx="30" cy="0" r="16"/><circle cx="30" cy="34" r="16"/><circle cx="30" cy="68" r="16"/><circle cx="30" cy="102" r="16"/><circle cx="30" cy="136" r="16"/>
+<circle cx="482" cy="0" r="16"/><circle cx="482" cy="34" r="16"/><circle cx="482" cy="68" r="16"/><circle cx="482" cy="102" r="16"/><circle cx="482" cy="136" r="16"/></g>
+<g fill="#ffd400"><circle cx="30" cy="17" r="9"/><circle cx="30" cy="85" r="9"/><circle cx="482" cy="51" r="9"/><circle cx="482" cy="119" r="9"/></g>
+<g transform="translate(256 320)"><circle cx="0" cy="-60" r="80" fill="url(#fl)"/>
+<path d="M-70 0 C-60 40 60 40 70 0 Z" fill="#c8641e" stroke="#7a2e0a" stroke-width="4"/><path d="M-70 0 C-40 -14 40 -14 70 0" fill="#e08a3a"/>
+<path d="M0 -70 C18 -48 14 -26 0 -16 C-14 -26 -18 -48 0 -70 Z" fill="#ffd56a"/></g>
+<g fill="#ffd27a"><path d="M120 420 l6 15 l15 6 l-15 6 l-6 15 l-6 -15 l-15 -6 l15 -6 Z"/><path d="M390 410 l6 15 l15 6 l-15 6 l-6 15 l-6 -15 l-15 -6 l15 -6 Z"/></g>
+</svg>

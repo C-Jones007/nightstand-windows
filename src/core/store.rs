@@ -76,6 +76,10 @@ impl Store {
     pub fn related(&self) -> HashMap<String, Vec<(String, String)>> { Self::load(&self.dir.join("artist_related.json")) }
     pub fn save_related(&self, m: &HashMap<String, Vec<(String, String)>>) { Self::save(&self.dir.join("artist_related.json"), m) }
 
+    /// How wild each liked song is, 0 (calm and soft) to 1 (fast and loud), by track id.
+    pub fn energy(&self) -> HashMap<String, f32> { Self::load(&self.dir.join("song_energy.json")) }
+    pub fn save_energy(&self, m: &HashMap<String, f32>) { Self::save(&self.dir.join("song_energy.json"), m) }
+
     pub fn cover_path(&self, url: &str) -> PathBuf {
         // Offline songs keep their cover next to the song.
         if let Some(p) = url.strip_prefix("file:///") {

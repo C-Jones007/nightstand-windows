@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#050a1e"/><stop offset="0.6" stop-color="#0c1c3a"/><stop offset="1" stop-color="#0a2a3a"/></linearGradient>
+<linearGradient id="aur" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5affc0" stop-opacity="0"/><stop offset="0.5" stop-color="#5affc0" stop-opacity="0.55"/><stop offset="1" stop-color="#3ac8ff" stop-opacity="0"/></linearGradient>
+<linearGradient id="aur2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b07aff" stop-opacity="0"/><stop offset="0.5" stop-color="#b07aff" stop-opacity="0.45"/><stop offset="1" stop-color="#5affc0" stop-opacity="0"/></linearGradient>
+<filter id="bl" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="8"/></filter></defs>
+<rect width="512" height="512" fill="url(#sky)"/>
+<g fill="#ffffff"><circle cx="40" cy="40" r="1.5"/><circle cx="100" cy="90" r="2"/><circle cx="170" cy="30" r="1.5"/><circle cx="230" cy="70" r="1.2"/><circle cx="300" cy="25" r="2"/><circle cx="360" cy="60" r="1.5"/><circle cx="430" cy="35" r="2"/><circle cx="480" cy="90" r="1.5"/><circle cx="60" cy="150" r="1.2"/><circle cx="460" cy="160" r="1.2"/></g>
+<path d="M420 70 A36 36 0 1 0 452 120 A28 28 0 1 1 420 70 Z" fill="#fff6d8"/>
+<g filter="url(#bl)"><path d="M-20 200 C80 80 180 220 280 110 C360 30 440 140 540 80 L540 200 C440 260 360 150 280 230 C180 330 80 200 -20 320 Z" fill="url(#aur)"/>
+<path d="M-20 150 C100 60 200 180 300 90 C380 30 450 110 540 60 L540 140 C450 190 380 110 300 170 C200 250 100 140 -20 240 Z" fill="url(#aur2)"/></g>
+<path d="M0 330 L70 290 L130 320 L200 270 L280 320 L350 285 L430 315 L512 290 L512 340 L0 340 Z" fill="#06101e"/>
+<rect x="0" y="340" width="512" height="172" fill="#081a2a"/>
+<g filter="url(#bl)" opacity="0.45" transform="translate(0 680) scale(1 -1)"><path d="M-20 200 C80 80 180 220 280 110 C360 30 440 140 540 80 L540 200 C440 260 360 150 280 230 C180 330 80 200 -20 320 Z" fill="url(#aur)"/></g>
+<path d="M0 340 L70 380 L130 350 L200 400 L280 350 L350 385 L430 355 L512 380 L512 340 Z" fill="#06101e" opacity="0.7"/>
+<g stroke="#5affc0" stroke-opacity="0.25" stroke-width="2"><line x1="120" y1="430" x2="220" y2="430"/><line x1="280" y1="460" x2="400" y2="460"/><line x1="60" y1="480" x2="140" y2="480"/></g>
+</svg>
