@@ -3,6 +3,12 @@
 All changes to Nightstand Player for Windows, newest first. Downloads are on the
 [releases page](https://github.com/C-Jones007/nightstand-windows/releases).
 
+## 1.2.7 (5 December 2026)
+
+### New
+- Same version number as the phone app (1.2.7). No other changes since 1.2.6, which already has the
+  fix for the music getting softer at its loud parts
+
 ## 1.2.6 (5 December 2026)
 
 ### New
