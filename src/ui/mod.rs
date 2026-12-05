@@ -404,6 +404,8 @@ fn show_now(weak: &Weak<AppWindow>, n: &NowState) {
         Some(t) => {
             ui.set_song_title(t.title.clone().into());
             ui.set_song_artist(t.artist.clone().into());
+            let names: Vec<SharedString> = search::split_artists(&t.artist).into_iter().map(Into::into).collect();
+            ui.set_song_artists(slint::ModelRc::new(slint::VecModel::from(names)));
             let w = weak.clone();
             ui.set_art(cover(t.art.as_deref(), move || show_now(&w, &player().now.get())));
             ui.set_liked(e.liked.with(|l| l.contains(&t.id())));
@@ -412,6 +414,7 @@ fn show_now(weak: &Weak<AppWindow>, n: &NowState) {
         None => {
             ui.set_song_title("Nothing playing".into());
             ui.set_song_artist("Press play to shuffle your library".into());
+            ui.set_song_artists(slint::ModelRc::default());
             ui.set_art(Image::default());
             ui.set_liked(false);
             ui.set_from_label(SharedString::new());

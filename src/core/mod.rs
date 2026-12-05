@@ -12,6 +12,7 @@ pub mod startup;
 pub mod updates;
 pub mod offline;
 pub mod extras;
+pub mod season;
 pub mod bugreports;
 pub mod commands;
 pub mod widget;

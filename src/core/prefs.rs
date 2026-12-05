@@ -120,6 +120,9 @@ impl Prefs {
     pub fn set_spotify_sp_dc(&self, v: Option<&str>) { self.set_secret("sp_dc", v) }
 
     s_pref!(theme, set_theme, "theme", "Ember");
+    // What was used before a seasonal (or code-only) colour theme / clock picture, to go back to.
+    s_pref!(theme_before, set_theme_before, "theme_before", "");
+    s_pref!(scene_before, set_scene_before, "scene_before", "");
     // Player skin: NONE, AMP, WHEEL, VINYL, CHERRY or "x:<id>" for a redeemed one.
     s_pref!(skin, set_skin, "skin", "NONE");
     // The clock picture (Beach, Night, Campfire, Forest), or "" for Normalized.

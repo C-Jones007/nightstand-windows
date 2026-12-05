@@ -163,9 +163,26 @@ impl Engine {
         e
     }
 
-    pub fn set_theme(&self, n: &str) { self.prefs.set_theme(n); self.theme.set(n.into()); }
+    pub fn set_theme(&self, n: &str) {
+        use super::season::is_seasonal;
+        let cur = self.theme.get();
+        if is_seasonal(n) && !is_seasonal(&cur) {
+            self.prefs.set_theme_before(&cur);
+        }
+        self.prefs.set_theme(n);
+        self.theme.set(n.into());
+    }
     pub fn set_skin(&self, n: &str) { self.prefs.set_skin(n); self.skin.set(n.into()); }
-    pub fn set_clock_scene(&self, n: &str) { self.prefs.set_clock_scene(n); self.clock_scene.set(n.into()); }
+    pub fn set_clock_scene(&self, n: &str) {
+        use super::season::{is_seasonal, SEA};
+        let cur = self.clock_scene.get();
+        let special = |s: &str| is_seasonal(s) || s == SEA;
+        if special(n) && !special(&cur) {
+            self.prefs.set_scene_before(&cur);
+        }
+        self.prefs.set_clock_scene(n);
+        self.clock_scene.set(n.into());
+    }
     pub fn set_clock_face(&self, n: &str) { self.prefs.set_clock_face(n); self.clock_face.set(n.into()); }
     pub fn set_clock_color(&self, n: &str) { self.prefs.set_clock_color(n); self.clock_color.set(n.into()); }
     pub fn set_leveler(&self, on: bool) { self.prefs.set_leveler(on); self.leveler.set(on); }

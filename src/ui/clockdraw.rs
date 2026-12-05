@@ -33,22 +33,37 @@ pub enum Scene {
     Night,
     Campfire,
     Forest,
+    Christmas,
+    Halloween,
+    Sea,
 }
 
-/// The clock pictures: name, scene and the clock area's colours.
-pub fn scenes() -> [(&'static str, Scene, Palette); 4] {
+/// The clock pictures: name, scene and the clock area's colours. Seasonal ones and the
+/// code-only one are in this list too; `scenes()` leaves out what isn't available now.
+pub fn all_scenes() -> [(&'static str, Scene, Palette); 7] {
     use super::look::palette as p;
     [
         ("Beach", Scene::Beach, p("Beach", 0xFF1E2A4A, 0x59000000, 0x33FFFFFF, 0xFFFFF8F0, 0xFFEBD9C8, 0xFFFFD166, 0xFF2A1A10, true)),
         ("Night", Scene::Night, p("Night", 0xFF070B1E, 0x40000000, 0x26FFFFFF, 0xFFEEF2FF, 0xFFA3AED4, 0xFFA9C7FF, 0xFF0A1030, true)),
         ("Campfire", Scene::Campfire, p("Campfire", 0xFF0B0705, 0x40000000, 0x26FFFFFF, 0xFFFFF1E6, 0xFFD1AE95, 0xFFFF8A3D, 0xFF1A0D05, true)),
         ("Forest", Scene::Forest, p("Forest", 0xFF0B1A14, 0x40000000, 0x22FFFFFF, 0xFFECF5EE, 0xFFA2BDAB, 0xFF9BD77A, 0xFF0B1A14, true)),
+        ("Christmas", Scene::Christmas, p("Christmas", 0xFF0A1630, 0x40000000, 0x26FFFFFF, 0xFFF7F9FF, 0xFFC0CCE0, 0xFFE8484D, 0xFFFFFFFF, true)),
+        ("Halloween", Scene::Halloween, p("Halloween", 0xFF1A0B2E, 0x40000000, 0x26FFFFFF, 0xFFFFF2E6, 0xFFD3B8C9, 0xFFFF8A2A, 0xFF1A0B05, true)),
+        (crate::core::season::SEA, Scene::Sea, p("Under the sea", 0xFF0A4766, 0x40000000, 0x26FFFFFF, 0xFFEFFBFF, 0xFFA9D6E3, 0xFF5FE0D2, 0xFF04222A, true)),
     ]
+}
+
+/// The clock pictures that can be picked now (seasonal ones in their month, the code-only one
+/// once unlocked).
+pub fn scenes() -> Vec<(&'static str, Scene, Palette)> {
+    use crate::core::season::{in_season, sea_unlocked, SEA};
+    let sea = sea_unlocked();
+    all_scenes().into_iter().filter(|s| in_season(s.0) && (s.0 != SEA || sea)).collect()
 }
 
 /// The clock area's picture and colours for the saved clock_scene (or the theme's).
 pub fn clock_palette(scene_name: &str, theme: &Palette) -> (Scene, Palette) {
-    scenes().into_iter().find(|s| s.0 == scene_name).map(|s| (s.1, s.2)).unwrap_or((Scene::None, *theme))
+    all_scenes().into_iter().find(|s| s.0 == scene_name).map(|s| (s.1, s.2)).unwrap_or((Scene::None, *theme))
 }
 
 // ---- Colours ----------------------------------------------------------------------------------
@@ -717,6 +732,119 @@ pub fn draw_scene(pix: &mut Pixmap, scene: Scene, p: &Palette, use_rail: bool) {
             pines(11, h * 0.86, 0.32, 0xFF0F2A20, 14);
             pines(5, h * 0.95, 0.38, 0xFF07140F, 10);
         }
+        Scene::Christmas => {
+            rect(pix, 0.0, 0.0, w, h, &shader_paint(vgrad(0.0, h, &[(0.0, 0xFF060F26), (0.55, 0xFF14294F), (1.0, 0xFF2A4775)])), id);
+            let mr = m * if w > h * 2.0 { 0.11 } else { 0.04 };
+            if let Some(g) = circle(moon.0, moon.1, mr * 4.0) {
+                fill(pix, &g, &shader_paint(glow(moon.0, moon.1, mr * 4.0, &[(0.0, 0x33DDE8FF), (1.0, 0x00DDE8FF)])), id);
+            }
+            dot(pix, moon.0, moon.1, mr, c(0xF0F2F6FF), id);
+            // Snowy hills, far and near.
+            let hill = |pix: &mut Pixmap, y: f32, a: f32, top: u32, bottom: u32| {
+                let mut pb = PathBuilder::new();
+                pb.move_to(0.0, y);
+                pb.quad_to(w * 0.25, y - h * a, w * 0.5, y - h * a * 0.3);
+                pb.quad_to(w * 0.75, y + h * a * 0.4, w, y - h * a * 0.6);
+                pb.line_to(w, h);
+                pb.line_to(0.0, h);
+                pb.close();
+                if let Some(p) = pb.finish() {
+                    fill(pix, &p, &shader_paint(vgrad(y - h * a, h, &[(0.0, top), (1.0, bottom)])), id);
+                }
+            };
+            hill(pix, h * 0.80, 0.06, 0xFF9DB0CC, 0xFF6F84A6);
+            // The Christmas tree.
+            let (tx, base, th) = xmas_tree(w, h);
+            rect(pix, tx - th * 0.05, base - th * 0.12, th * 0.1, th * 0.12, &solid(c(0xFF4A2E1C)), id);
+            let mut pb = PathBuilder::new();
+            for tier in 0..4 {
+                let ft = tier as f32;
+                let top = base - th + th * ft * 0.2;
+                let bottom = top + th * 0.36;
+                let half = th * (0.16 + ft * 0.07);
+                pb.move_to(tx, top);
+                pb.line_to(tx + half, bottom);
+                pb.line_to(tx - half, bottom);
+                pb.close();
+            }
+            if let Some(p) = pb.finish() {
+                fill(pix, &p, &shader_paint(vgrad(base - th, base, &[(0.0, 0xFF1F6B45), (1.0, 0xFF0E3B26)])), id);
+            }
+            // In the shade, so the date stays easy to read on it.
+            hill(pix, h * 0.94, 0.04, 0xFF8EA3C4, 0xFF5D7092);
+        }
+        Scene::Halloween => {
+            rect(pix, 0.0, 0.0, w, h, &shader_paint(vgrad(0.0, h, &[(0.0, 0xFF140826), (0.55, 0xFF381446), (1.0, 0xFF7A3226)])), id);
+            let mr = m * if w > h * 2.0 { 0.16 } else { 0.09 };
+            let mc = (moon.0.min(w - mr * 1.3), moon.1.max(mr * 1.4));
+            if let Some(g) = circle(mc.0, mc.1, mr * 3.0) {
+                fill(pix, &g, &shader_paint(glow(mc.0, mc.1, mr * 3.0, &[(0.0, 0x55FFB54A), (1.0, 0x00FFB54A)])), id);
+            }
+            dot(pix, mc.0, mc.1, mr, c(0xFFFFC46B), id);
+            dot(pix, mc.0 - mr * 0.3, mc.1 - mr * 0.2, mr * 0.18, c(0x22A0521A), id);
+            dot(pix, mc.0 + mr * 0.35, mc.1 + mr * 0.3, mr * 0.12, c(0x22A0521A), id);
+            // Hills and a bare tree, as dark shapes.
+            let mut pb = PathBuilder::new();
+            pb.move_to(0.0, h * 0.86);
+            pb.quad_to(w * 0.3, h * 0.78, w * 0.55, h * 0.85);
+            pb.quad_to(w * 0.8, h * 0.9, w, h * 0.83);
+            pb.line_to(w, h);
+            pb.line_to(0.0, h);
+            pb.close();
+            if let Some(p) = pb.finish() {
+                fill(pix, &p, &solid(c(0xFF120A16)), id);
+            }
+            let (bx, by, bh) = (w * 0.14, h * 0.86, (h * 0.42).min(w * 0.7));
+            let dark = c(0xFF120A16);
+            line(pix, bx, by, bx + bh * 0.04, by - bh, bh * 0.05, dark, true, id);
+            let mut r = fastrand::Rng::with_seed(13);
+            for i in 0..7 {
+                let k = 0.35 + i as f32 * 0.09;
+                let (x0, y0) = (bx + bh * 0.04 * k, by - bh * k);
+                let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+                let len = bh * (0.38 - k * 0.22) * (0.8 + r.f32() * 0.4);
+                let (x1, y1) = (x0 + side * len, y0 - len * 0.55);
+                line(pix, x0, y0, x1, y1, bh * 0.018, dark, true, id);
+                line(pix, x0 + (x1 - x0) * 0.6, y0 + (y1 - y0) * 0.6, x1 + side * len * 0.1, y1 - len * 0.45, bh * 0.01, dark, true, id);
+            }
+            // Pumpkins (their faces glow in the moving layer).
+            for (x, y, s) in pumpkins(w, h) {
+                pumpkin(pix, x, y, s);
+            }
+        }
+        Scene::Sea => {
+            rect(pix, 0.0, 0.0, w, h, &shader_paint(vgrad(0.0, h, &[(0.0, 0xFF1590A8), (0.45, 0xFF0B5878), (1.0, 0xFF062642)])), id);
+            // Sand, rocks and coral along the bottom.
+            let mut pb = PathBuilder::new();
+            pb.move_to(0.0, h * 0.9);
+            pb.quad_to(w * 0.35, h * 0.85, w * 0.6, h * 0.9);
+            pb.quad_to(w * 0.85, h * 0.94, w, h * 0.88);
+            pb.line_to(w, h);
+            pb.line_to(0.0, h);
+            pb.close();
+            if let Some(p) = pb.finish() {
+                fill(pix, &p, &shader_paint(vgrad(h * 0.85, h, &[(0.0, 0xFFC9B07A), (1.0, 0xFF7E6A48)])), id);
+            }
+            let s = m * 0.07;
+            ellipse(pix, w * 0.82, h * 0.9, s * 1.6, s * 0.9, &solid(c(0xFF3D4B5C)));
+            ellipse(pix, w * 0.1, h * 0.92, s * 1.1, s * 0.6, &solid(c(0xFF465569)));
+            // Coral: branching pink and orange fans.
+            let coral = |pix: &mut Pixmap, x: f32, y: f32, size: f32, col: u32, seed: u64| {
+                let mut r = fastrand::Rng::with_seed(seed);
+                for _ in 0..7 {
+                    let a = -std::f32::consts::FRAC_PI_2 + (r.f32() - 0.5) * 1.6;
+                    let len = size * (0.6 + r.f32() * 0.5);
+                    let (x1, y1) = (x + a.cos() * len, y + a.sin() * len);
+                    line(pix, x, y, x1, y1, size * 0.12, c(col), true, id);
+                    dot(pix, x1, y1, size * 0.09, c(col), id);
+                }
+            };
+            coral(pix, w * 0.3, h * 0.9, m * 0.09, 0xFFFF7A8A, 4);
+            coral(pix, w * 0.68, h * 0.91, m * 0.07, 0xFFFFA04D, 9);
+            coral(pix, w * 0.92, h * 0.87, m * 0.06, 0xFFC77DFF, 2);
+            // A starfish on the sand.
+            star(pix, w * 0.5, h * 0.93, m * 0.03, m * 0.012, 0.3, &solid(c(0xFFFF8F5A)));
+        }
     }
 }
 
@@ -890,7 +1018,237 @@ pub fn draw_scene_anim(pix: &mut Pixmap, scene: Scene, t: f32, lp: bool) {
                 dot(pix, x, y, m * 0.0025, ca(0xFFF2FFC8, (blink * 255.0) as u8), id);
             }
         }
+        Scene::Christmas => {
+            // The star on top shines, and the tree's lights twinkle.
+            let (tx, base, th) = xmas_tree(w, h);
+            let pulse = 0.75 + 0.25 * (t * lw(lp, 2.0)).sin();
+            let sy = base - th;
+            if let Some(g) = circle(tx, sy, th * 0.16) {
+                fill(pix, &g, &shader_paint(glow(tx, sy, th * 0.16, &[(0.0, (((pulse * 120.0) as u32) << 24) | 0xFFE27A), (1.0, 0x00FFE27A)])), id);
+            }
+            star(pix, tx, sy, th * 0.06, th * 0.025, 0.0, &solid(c(0xFFFFD84D)));
+            let colors = [0xFFFF4D4D, 0xFFFFD34D, 0xFF4DA6FF, 0xFF6BFF8A, 0xFFFF8AD8];
+            let mut r = fastrand::Rng::with_seed(31);
+            for i in 0..34 {
+                let v = 0.14 + r.f32() * 0.8;
+                let half = th * (0.16 + v * 0.26);
+                let x = tx + (r.f32() * 2.0 - 1.0) * half * 0.8 * v.min(1.0);
+                let y = sy + v * th * 0.88;
+                let ph = r.f32() * 6.28;
+                let a = 0.35 + 0.65 * ((t * lw(lp, 1.5 + (i % 3) as f32) + ph).sin() * 0.5 + 0.5);
+                let col = colors[i % colors.len()];
+                let gr = th * 0.025;
+                if let Some(g) = circle(x, y, gr) {
+                    fill(pix, &g, &shader_paint(glow(x, y, gr, &[(0.0, (((a * 140.0) as u32) << 24) | (col & 0xFFFFFF)), (1.0, col & 0xFFFFFF)])), id);
+                }
+                dot(pix, x, y, th * 0.008, ca(col, (a * 255.0) as u8), id);
+            }
+            // Falling snow.
+            let mut r = fastrand::Rng::with_seed(8);
+            for _ in 0..140 {
+                let (x0, y0, sp, ph) = (r.f32(), r.f32(), 0.08 + r.f32() * 0.12, r.f32() * 6.28);
+                let size = m * (0.002 + r.f32() * 0.005);
+                let k = cycle(lp, y0, t, sp);
+                let x = x0 * w + (t * lw(lp, 0.8) + ph).sin() * m * 0.025;
+                let y = -0.03 * h + k * h * 1.06;
+                dot(pix, x, y, size, ca(0xFFFFFFFF, (150.0 + 90.0 * (size / (m * 0.007))) as u8), id);
+            }
+        }
+        Scene::Halloween => {
+            // The pumpkins' faces flicker like candles inside.
+            for (i, (x, y, s)) in pumpkins(w, h).into_iter().enumerate() {
+                let f = (0.65 + 0.2 * (t * lw(lp, 7.0) + i as f32).sin() + 0.15 * (t * lw(lp, 12.0) + i as f32 * 2.0).sin()).clamp(0.0, 1.0);
+                if let Some(g) = circle(x, y, s * 2.2) {
+                    fill(pix, &g, &shader_paint(glow(x, y, s * 2.2, &[(0.0, (((f * 70.0) as u32) << 24) | 0xFFA030), (1.0, 0x00FFA030)])), id);
+                }
+                let face = ca(0xFFFFE07A, (f * 255.0) as u8);
+                let tri = |pix: &mut Pixmap, a: (f32, f32), b: (f32, f32), cc: (f32, f32)| {
+                    let mut pb = PathBuilder::new();
+                    pb.move_to(a.0, a.1);
+                    pb.line_to(b.0, b.1);
+                    pb.line_to(cc.0, cc.1);
+                    pb.close();
+                    if let Some(p) = pb.finish() {
+                        fill(pix, &p, &solid(face), id);
+                    }
+                };
+                tri(pix, (x - s * 0.45, y - s * 0.05), (x - s * 0.15, y - s * 0.05), (x - s * 0.3, y - s * 0.35));
+                tri(pix, (x + s * 0.15, y - s * 0.05), (x + s * 0.45, y - s * 0.05), (x + s * 0.3, y - s * 0.35));
+                let mut pb = PathBuilder::new();
+                pb.move_to(x - s * 0.5, y + s * 0.15);
+                pb.line_to(x - s * 0.25, y + s * 0.3);
+                pb.line_to(x - s * 0.1, y + s * 0.18);
+                pb.line_to(x + s * 0.1, y + s * 0.32);
+                pb.line_to(x + s * 0.28, y + s * 0.18);
+                pb.line_to(x + s * 0.5, y + s * 0.15);
+                pb.quad_to(x, y + s * 0.62, x - s * 0.5, y + s * 0.15);
+                pb.close();
+                if let Some(p) = pb.finish() {
+                    fill(pix, &p, &solid(face), id);
+                }
+            }
+            // Bats flapping across the sky.
+            let mut r = fastrand::Rng::with_seed(5);
+            for i in 0..7 {
+                let (y0, sp, ph) = (r.f32(), 0.06 + r.f32() * 0.07, r.f32());
+                let dir = if i % 3 == 0 { -1.0 } else { 1.0 };
+                let k = cycle(lp, ph, t, sp);
+                let x = if dir > 0.0 { -0.1 * w + k * 1.2 * w } else { 1.1 * w - k * 1.2 * w };
+                let y = h * (0.08 + y0 * 0.45) + (t * lw(lp, 1.3) + ph * 6.0).sin() * m * 0.03;
+                let s = m * (0.025 + r.f32() * 0.02);
+                let flap = (t * lw(lp, 9.0 + i as f32) + ph * 6.0).sin();
+                bat(pix, x, y, s, flap);
+            }
+        }
+        Scene::Sea => {
+            // Sunlight rays from the surface, swaying.
+            for i in 0..5 {
+                let fi = i as f32;
+                let cx = w * (0.1 + fi * 0.21) + (t * lw(lp, 0.5) + fi * 1.7).sin() * w * 0.03;
+                let spread = w * 0.06;
+                let mut pb = PathBuilder::new();
+                pb.move_to(cx - spread * 0.4, 0.0);
+                pb.line_to(cx + spread * 0.4, 0.0);
+                pb.line_to(cx + spread * 1.6 + w * 0.08, h * 0.85);
+                pb.line_to(cx - spread * 0.2 + w * 0.08, h * 0.85);
+                pb.close();
+                let a = (22.0 + 14.0 * (t * lw(lp, 0.9) + fi).sin()) as u32;
+                if let Some(p) = pb.finish() {
+                    fill(pix, &p, &shader_paint(vgrad(0.0, h * 0.85, &[(0.0, (a << 24) | 0xDFFBFF), (1.0, 0x00DFFBFF)])), id);
+                }
+            }
+            // Seaweed swaying.
+            let mut r = fastrand::Rng::with_seed(19);
+            for i in 0..9 {
+                let x0 = w * (0.04 + i as f32 * 0.115 + (r.f32() - 0.5) * 0.05);
+                let tall = h * (0.16 + r.f32() * 0.16);
+                let ph = r.f32() * 6.28;
+                let base = h * (0.9 + r.f32() * 0.04);
+                let col = if i % 2 == 0 { 0xFF2E9E5B } else { 0xFF4FB86A };
+                let segs = 8;
+                let mut prev = (x0, base);
+                for sgi in 1..=segs {
+                    let k = sgi as f32 / segs as f32;
+                    let x = x0 + (t * lw(lp, 1.2) + ph + k * 2.5).sin() * m * 0.03 * k;
+                    let y = base - tall * k;
+                    line(pix, prev.0, prev.1, x, y, m * 0.014 * (1.2 - k * 0.7), c(col), true, id);
+                    prev = (x, y);
+                }
+            }
+            // Fish swimming by.
+            let kinds = [(0xFFFF8A2A, 0xFFFFFFFF), (0xFF3A7BFF, 0xFFFFD84D), (0xFFFFD84D, 0xFF2A2A2A), (0xFFFF5D8F, 0xFFFFE0EA), (0xFF5FE0D2, 0xFF0E4D57), (0xFFB57BFF, 0xFFFFFFFF)];
+            let mut r = fastrand::Rng::with_seed(23);
+            for i in 0..8 {
+                let (y0, sp, ph) = (r.f32(), 0.05 + r.f32() * 0.06, r.f32());
+                let dir = if i % 2 == 0 { 1.0 } else { -1.0 };
+                let k = cycle(lp, ph, t, sp);
+                let x = if dir > 0.0 { -0.12 * w + k * 1.24 * w } else { 1.12 * w - k * 1.24 * w };
+                let y = h * (0.12 + y0 * 0.62) + (t * lw(lp, 1.0) + ph * 6.0).sin() * m * 0.015;
+                let s = m * (0.03 + r.f32() * 0.025);
+                let (body, stripe) = kinds[i % kinds.len()];
+                fish(pix, x, y, s, dir, body, stripe, (t * lw(lp, 6.0) + ph * 6.0).sin());
+            }
+            // Bubbles rising and wobbling.
+            let mut r = fastrand::Rng::with_seed(29);
+            for _ in 0..40 {
+                let (x0, y0, sp, ph) = (r.f32(), r.f32(), 0.1 + r.f32() * 0.15, r.f32() * 6.28);
+                let size = m * (0.004 + r.f32() * 0.01);
+                let k = cycle(lp, y0, t, sp);
+                let x = x0 * w + (t * lw(lp, 2.0) + ph).sin() * m * 0.01;
+                let y = h * (0.95 - k * 1.0);
+                let a = ((1.0 - k) * 0.6 + 0.3).min(1.0);
+                if let Some(p) = circle(x, y, size) {
+                    let st = Stroke { width: (size * 0.25).max(1.0), ..Default::default() };
+                    pix.stroke_path(&p, &solid(ca(0xFFE6FBFF, (a * 200.0) as u8)), &st, id, None);
+                }
+                dot(pix, x - size * 0.35, y - size * 0.35, size * 0.25, ca(0xFFFFFFFF, (a * 220.0) as u8), id);
+            }
+        }
     }
+}
+
+// ---- Pieces of the seasonal pictures -----------------------------------------------------------
+
+/// An ellipse centred on (x, y).
+fn ellipse(pix: &mut Pixmap, x: f32, y: f32, rx: f32, ry: f32, paint: &Paint) {
+    if let Some(p) = circle(0.0, 0.0, 1.0) {
+        fill(pix, &p, paint, Transform::from_row(rx, 0.0, 0.0, ry, x, y));
+    }
+}
+
+/// A five-pointed star (outer and inner radius, turned by `rot` radians).
+fn star(pix: &mut Pixmap, x: f32, y: f32, outer: f32, inner: f32, rot: f32, paint: &Paint) {
+    let mut pb = PathBuilder::new();
+    for i in 0..10 {
+        let a = -std::f32::consts::FRAC_PI_2 + rot + i as f32 * std::f32::consts::PI / 5.0;
+        let rr = if i % 2 == 0 { outer } else { inner };
+        let (px, py) = (x + a.cos() * rr, y + a.sin() * rr);
+        if i == 0 {
+            pb.move_to(px, py);
+        } else {
+            pb.line_to(px, py);
+        }
+    }
+    pb.close();
+    if let Some(p) = pb.finish() {
+        fill(pix, &p, paint, Transform::identity());
+    }
+}
+
+/// Where the Christmas tree stands: its middle, its foot and its height.
+fn xmas_tree(w: f32, h: f32) -> (f32, f32, f32) {
+    let th = (h * 0.42).min(w * 0.62);
+    (w * 0.76, h * 0.93, th)
+}
+
+/// The pumpkins' places and sizes.
+fn pumpkins(w: f32, h: f32) -> [(f32, f32, f32); 3] {
+    let s = (w.min(h) * 0.07).max(8.0);
+    [(w * 0.62, h * 0.9, s), (w * 0.78, h * 0.92, s * 0.75), (w * 0.9, h * 0.89, s * 0.55)]
+}
+
+fn pumpkin(pix: &mut Pixmap, x: f32, y: f32, s: f32) {
+    line(pix, x, y - s * 0.7, x + s * 0.12, y - s * 0.98, s * 0.14, c(0xFF3D5A1E), true, Transform::identity());
+    ellipse(pix, x - s * 0.42, y, s * 0.55, s * 0.72, &solid(c(0xFFD9611A)));
+    ellipse(pix, x + s * 0.42, y, s * 0.55, s * 0.72, &solid(c(0xFFD9611A)));
+    ellipse(pix, x, y, s * 0.6, s * 0.78, &solid(c(0xFFF07A24)));
+}
+
+/// A bat; `flap` from -1 to 1 moves the wings.
+fn bat(pix: &mut Pixmap, x: f32, y: f32, s: f32, flap: f32) {
+    let col = solid(c(0xFF0D0712));
+    for side in [-1.0f32, 1.0] {
+        let mut pb = PathBuilder::new();
+        pb.move_to(x, y + s * 0.08);
+        pb.line_to(x + side * s * 0.45, y - s * 0.45 * flap);
+        pb.line_to(x + side * s, y - s * 0.12 * flap);
+        pb.line_to(x + side * s * 0.72, y + s * 0.12);
+        pb.line_to(x + side * s * 0.4, y + s * 0.05);
+        pb.close();
+        if let Some(p) = pb.finish() {
+            fill(pix, &p, &col, Transform::identity());
+        }
+    }
+    ellipse(pix, x, y + s * 0.05, s * 0.14, s * 0.22, &col);
+}
+
+/// A fish facing `dir` (1 right, -1 left), with a stripe; `wag` moves the tail.
+#[allow(clippy::too_many_arguments)]
+fn fish(pix: &mut Pixmap, x: f32, y: f32, s: f32, dir: f32, body: u32, stripe: u32, wag: f32) {
+    let id = Transform::identity();
+    let mut pb = PathBuilder::new();
+    let tx = x - dir * s * 0.8;
+    pb.move_to(tx, y);
+    pb.line_to(x - dir * s * 1.45, y - s * (0.5 + 0.12 * wag));
+    pb.line_to(x - dir * s * 1.45, y + s * (0.5 - 0.12 * wag));
+    pb.close();
+    if let Some(p) = pb.finish() {
+        fill(pix, &p, &solid(c(body)), id);
+    }
+    ellipse(pix, x, y, s, s * 0.55, &solid(c(body)));
+    line(pix, x - dir * s * 0.1, y - s * 0.48, x - dir * s * 0.1, y + s * 0.48, s * 0.16, ca(stripe, 220), false, id);
+    dot(pix, x + dir * s * 0.55, y - s * 0.12, s * 0.12, c(0xFFFFFFFF), id);
+    dot(pix, x + dir * s * 0.58, y - s * 0.12, s * 0.06, c(0xFF101010), id);
 }
 
 /// A small round swatch of a scene or theme (for menus).

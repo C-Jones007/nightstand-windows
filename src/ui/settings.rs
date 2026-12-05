@@ -1,6 +1,6 @@
 //! The Settings page: fills the SettingsState global and handles its buttons.
 
-use super::look::{self, color, Palette, SKINS, THEMES};
+use super::look::{self, color, Palette, SKINS};
 use crate::audio::player::player;
 use crate::core::engine::engine;
 use crate::core::schedules::{describe, schedules, NightMode, Schedule};
@@ -148,7 +148,7 @@ pub fn refresh(ui: &AppWindow) {
     });
 
     let theme = e.theme.get();
-    let mut themes: Vec<SwatchView> = THEMES.iter().map(|t| swatch(t.name, t.name, "", t, theme == t.name)).collect();
+    let mut themes: Vec<SwatchView> = look::themes().iter().map(|t| swatch(t.name, t.name, "", t, theme == t.name)).collect();
     for x in crate::core::extras::extras().items.get().iter().filter(|x| x.kind == "theme") {
         let key = format!("x:{}", x.id);
         themes.push(swatch(&key, &format!("★ {}", x.name), "", &look::extra_palette(x), theme == key));
@@ -505,6 +505,12 @@ fn wire_forms(st: &SettingsState<'_>) {
 /// A redeemed item with its own clock picture takes the clock area over.
 fn clear_scene_for(key: &str) {
     if let Some(id) = key.strip_prefix("x:") {
+        // A theme that comes with a built-in clock picture (the code-only one) turns it on.
+        let scene = crate::core::extras::extras().items.with(|l| l.iter().find(|x| x.id == id).and_then(|x| x.json.get("scene")?.as_str().map(String::from)));
+        if let Some(s) = scene {
+            engine().set_clock_scene(&s);
+            return;
+        }
         let has_clock = crate::core::extras::extras().items.with(|l| l.iter().any(|x| x.id == id && x.json.contains_key("clock")));
         if has_clock {
             engine().set_clock_scene("");

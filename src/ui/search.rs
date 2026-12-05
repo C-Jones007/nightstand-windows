@@ -107,6 +107,7 @@ pub fn wire(ui: &AppWindow) {
             }
         }
     });
+    ui.on_open_artist(|name| open_artist(name.to_string()));
     ui.on_search_play_page(|| {
         let t = PAGE_PLAY.with(|p| p.borrow().clone());
         if !t.is_empty() {
@@ -114,6 +115,46 @@ pub fn wire(ui: &AppWindow) {
         }
     });
     set_shown(Shown::Empty);
+}
+
+/// "Connor Price, Nic D & GRAHAM" → each artist on their own.
+pub fn split_artists(s: &str) -> Vec<String> {
+    static SEP: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)\s*,\s*|\s+&\s+|\s+(?:feat\.?|ft\.?|featuring|x|with)\s+").unwrap());
+    SEP.split(s).map(str::trim).filter(|n| !n.is_empty()).map(String::from).collect()
+}
+
+/// Opens Search on an artist's page, found by their name (the clickable names under the song).
+fn open_artist(name: String) {
+    let Some(ui) = UI.with(|u| u.borrow().as_ref().and_then(|w| w.upgrade())) else { return };
+    ui.set_page(1);
+    ui.set_search_query(name.clone().into());
+    STACK.with(|s| s.borrow_mut().clear());
+    let gen = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    set_shown(Shown::Loading);
+    if !is_online() {
+        run(name);
+        return;
+    }
+    std::thread::spawn(move || {
+        let results = engine().search(&name);
+        let artists: Vec<&SearchResult> = results.iter().filter(|r| r.kind == ResultKind::Artist && r.browse_id.is_some()).collect();
+        let id = artists
+            .iter()
+            .find(|r| r.title.eq_ignore_ascii_case(&name))
+            .or(artists.first())
+            .and_then(|r| r.browse_id.clone());
+        let _ = slint::invoke_from_event_loop(move || {
+            if GENERATION.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            match id {
+                Some(id) => push(View::Artist(id)),
+                // Not found as an artist: show what the search finds for the name.
+                None => run(name),
+            }
+        });
+    });
 }
 
 fn play(tracks: Vec<Track>, start: usize) {

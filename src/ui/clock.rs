@@ -386,6 +386,8 @@ fn fill_menu(ui: &AppWindow) {
 }
 
 fn tick(weak: &Weak<AppWindow>) {
+    // A seasonal theme or clock picture past its month goes back to what was used before.
+    crate::core::season::check();
     let Some(ui) = weak.upgrade() else { return };
     // Nothing to draw while the window is closed to the tray or minimised.
     if !super::shell::window_shown() {

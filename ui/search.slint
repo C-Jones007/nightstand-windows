@@ -18,6 +18,46 @@ export struct SearchRow {
     col4: string,
 }
 
+// About an artist: 4 lines, with "See more" / "See less" when there is more.
+component AboutText inherits VerticalLayout {
+    in property <string> text;
+    in property <color> color;
+    in property <color> link;
+    in-out property <bool> open;
+    spacing: 4px;
+    t := Text {
+        text: root.text;
+        color: root.color;
+        font-size: 13px;
+        wrap: word-wrap;
+        overflow: elide;
+        height: open ? self.preferred-height : min(self.preferred-height, 4 * 18px);
+    }
+    if t.preferred-height > 4 * 18px + 2px: HorizontalLayout {
+        alignment: start;
+        Rectangle {
+            width: more.preferred-width;
+            height: more.preferred-height;
+            more := Text {
+                text: open ? "See less" : "See more";
+                color: link;
+                font-size: 13px;
+                font-weight: 700;
+            }
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: link;
+                visible: more-ta.has-hover;
+            }
+            more-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { open = !open; }
+            }
+        }
+    }
+}
+
 export component SearchPage inherits Rectangle {
     in property <[SearchRow]> rows;
     in property <bool> busy;
@@ -31,6 +71,12 @@ export component SearchPage inherits Rectangle {
     in property <image> page-banner;
     in property <string> page-about;
     in property <string> page-audience;
+    // About opened past its first 4 lines ("See more").
+    in-out property <bool> about-open;
+    changed page-title => {
+        about-open = false;
+        flick.viewport-y = 0;
+    }
     // Room for the song columns.
     property <bool> wide: root.width >= 820px;
     in-out property <string> query;
@@ -94,154 +140,155 @@ export component SearchPage inherits Rectangle {
                 }
             }
         }
-        // Artist with a banner: the picture across the top, the name, audience and play button on
-        // the left, and About on the right, all inside the banner.
-        if page-title != "" && page-banner.width > 0: Rectangle {
-            height: min(320px, max(220px, root.width * 0.24));
-            border-radius: 16px;
-            clip: true;
-            background: Theme.surface;
-            Image {
-                source: page-banner;
-                width: parent.width;
-                height: parent.height;
-                image-fit: cover;
-                image-rendering: smooth;
-            }
-            // Darker towards the bottom and the left, so the words read well.
-            Rectangle {
-                background: @linear-gradient(180deg, #0000 0%, #0000 30%, #000c 100%);
-            }
-            Rectangle {
-                background: @linear-gradient(90deg, #0009 0%, #0003 45%, #0000 60%, #0008 100%);
-            }
-            HorizontalLayout {
-                padding: 24px;
-                spacing: 24px;
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    alignment: end;
-                    spacing: 6px;
-                    Text {
-                        text: page-title;
-                        color: white;
-                        font-size: 34px;
-                        font-weight: 700;
-                        overflow: elide;
-                    }
-                    if page-audience != "": Text {
-                        text: page-audience;
-                        color: #ffffffc0;
-                        font-size: 14px;
-                    }
-                    HorizontalLayout {
-                        alignment: start;
-                        padding-top: 8px;
-                        RoundButton {
-                            icon: Icons.play;
-                            filled: true;
-                            size: 46px;
-                            clicked => { play-page(); }
-                        }
-                    }
-                }
-                if page-about != "": VerticalLayout {
-                    width: min(440px, parent.width * 0.42);
-                    alignment: end;
-                    Rectangle {
-                        border-radius: 12px;
-                        background: #00000080;
-                        VerticalLayout {
-                            padding: 14px;
-                            spacing: 6px;
-                            Text {
-                                text: "About";
-                                color: white;
-                                font-size: 15px;
-                                font-weight: 700;
-                            }
-                            Text {
-                                text: page-about;
-                                color: #ffffffd8;
-                                font-size: 13px;
-                                wrap: word-wrap;
-                                overflow: elide;
-                                max-height: 120px;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        // Album, or an artist without a banner: picture, name and play button, with About on the right.
-        if page-title != "" && page-banner.width == 0: HorizontalLayout {
-            spacing: 18px;
-            height: 132px;
-            Rectangle {
-                width: 120px;
-                height: 120px;
-                border-radius: page-round ? 60px : 12px;
-                clip: true;
-                background: Theme.surface;
-                Image {
-                    source: page-art;
-                    width: parent.width;
-                    height: parent.height;
-                    image-fit: cover;
-                }
-            }
-            VerticalLayout {
-                alignment: center;
-                spacing: 6px;
-                horizontal-stretch: 1;
-                Text {
-                    text: page-title;
-                    color: Theme.text;
-                    font-size: 26px;
-                    font-weight: 600;
-                    overflow: elide;
-                }
-                Text {
-                    text: page-audience != "" ? page-audience : page-info;
-                    color: Theme.muted;
-                    font-size: 14px;
-                    overflow: elide;
-                }
-                HorizontalLayout {
-                    alignment: start;
-                    RoundButton {
-                        icon: Icons.play;
-                        filled: true;
-                        size: 44px;
-                        clicked => { play-page(); }
-                    }
-                }
-            }
-            if page-about != "" && wide: VerticalLayout {
-                width: min(440px, parent.width * 0.42);
-                alignment: center;
-                spacing: 6px;
-                Text {
-                    text: "About";
-                    color: Theme.text;
-                    font-size: 15px;
-                    font-weight: 700;
-                }
-                Text {
-                    text: page-about;
-                    color: Theme.muted;
-                    font-size: 13px;
-                    wrap: word-wrap;
-                    overflow: elide;
-                    max-height: 92px;
-                }
-            }
-        }
-        Flickable {
+        flick := Flickable {
             vertical-stretch: 1;
             content-height: col.preferred-height;
             col := VerticalLayout {
                 spacing: 2px;
+                // The artist's banner (or the album's picture) scrolls away with the songs.
+                // Artist with a banner: the picture across the top, the name, audience and play button on
+                // the left, and About on the right, all inside the banner.
+                if page-title != "" && page-banner.width > 0: banner-box := VerticalLayout {
+                  padding-bottom: 14px;
+                  Rectangle {
+                    height: max(min(320px, max(220px, root.width * 0.24)), inner.preferred-height);
+                    border-radius: 16px;
+                    clip: true;
+                    background: Theme.surface;
+                    Image {
+                        source: page-banner;
+                        width: parent.width;
+                        height: parent.height;
+                        image-fit: cover;
+                        image-rendering: smooth;
+                    }
+                    // Darker towards the bottom and the left, so the words read well.
+                    Rectangle {
+                        background: @linear-gradient(180deg, #0000 0%, #0000 30%, #000c 100%);
+                    }
+                    Rectangle {
+                        background: @linear-gradient(90deg, #0009 0%, #0003 45%, #0000 60%, #0008 100%);
+                    }
+                    inner := HorizontalLayout {
+                        padding: 24px;
+                        spacing: 24px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: end;
+                            spacing: 6px;
+                            Text {
+                                text: page-title;
+                                color: white;
+                                font-size: 34px;
+                                font-weight: 700;
+                                overflow: elide;
+                            }
+                            if page-audience != "": Text {
+                                text: page-audience;
+                                color: #ffffffc0;
+                                font-size: 14px;
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                padding-top: 8px;
+                                RoundButton {
+                                    icon: Icons.play;
+                                    filled: true;
+                                    size: 46px;
+                                    clicked => { play-page(); }
+                                }
+                            }
+                        }
+                        if page-about != "": VerticalLayout {
+                            width: min(440px, (root.width - 96px) * 0.42);
+                            alignment: end;
+                            Rectangle {
+                                border-radius: 12px;
+                                background: #00000080;
+                                VerticalLayout {
+                                    padding: 14px;
+                                    spacing: 6px;
+                                    Text {
+                                        text: "About";
+                                        color: white;
+                                        font-size: 15px;
+                                        font-weight: 700;
+                                    }
+                                    AboutText {
+                                        text: page-about;
+                                        color: #ffffffd8;
+                                        link: white;
+                                        open <=> root.about-open;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                  }
+                // Album, or an artist without a banner: picture, name and play button, with About on the right.
+                if page-title != "" && page-banner.width == 0: HorizontalLayout {
+                    spacing: 18px;
+                    min-height: 132px;
+                    padding-bottom: 12px;
+                    Rectangle {
+                        width: 120px;
+                        height: 120px;
+                        border-radius: page-round ? 60px : 12px;
+                        clip: true;
+                        background: Theme.surface;
+                        Image {
+                            source: page-art;
+                            width: parent.width;
+                            height: parent.height;
+                            image-fit: cover;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 6px;
+                        horizontal-stretch: 1;
+                        Text {
+                            text: page-title;
+                            color: Theme.text;
+                            font-size: 26px;
+                            font-weight: 600;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: page-audience != "" ? page-audience : page-info;
+                            color: Theme.muted;
+                            font-size: 14px;
+                            overflow: elide;
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            RoundButton {
+                                icon: Icons.play;
+                                filled: true;
+                                size: 44px;
+                                clicked => { play-page(); }
+                            }
+                        }
+                    }
+                    if page-about != "" && wide: VerticalLayout {
+                        width: min(440px, (root.width - 96px) * 0.42);
+                        alignment: center;
+                        spacing: 6px;
+                        Text {
+                            text: "About";
+                            color: Theme.text;
+                            font-size: 15px;
+                            font-weight: 700;
+                        }
+                        AboutText {
+                            text: page-about;
+                            color: Theme.muted;
+                            link: Theme.text;
+                            open <=> root.about-open;
+                        }
+                    }
+                }
                 for r[i] in rows: Rectangle {
                     height: r.kind == "header" ? 40px : r.kind == "note" ? 40px : r.big ? 78px : r.art.width == 0 && r.lead != "" ? 46px : 60px;
                     border-radius: 8px;

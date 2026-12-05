@@ -30,13 +30,24 @@ pub const THEMES: [Palette; 6] = [
     p("Paper", 0xFFF4F2EE, 0xFFE9E6E0, 0xFFFFFFFF, 0xFF16181D, 0xFF5A5E66, 0xFFC2410C, 0xFFFFFFFF, false),
 ];
 
+/// Colour themes only offered in their month (see core::season).
+pub const SEASONAL: [Palette; 2] = [
+    p("Christmas", 0xFF0F1A14, 0xFF16241C, 0xFF1F3127, 0xFFF7F3EA, 0xFFB7C4B3, 0xFFE0393E, 0xFFFFFFFF, true),
+    p("Halloween", 0xFF140E18, 0xFF1D1422, 0xFF2A1D30, 0xFFF6EEE6, 0xFFB8A6B8, 0xFFFF7A1A, 0xFF140E18, true),
+];
+
+/// The colour themes that can be picked now (the seasonal ones only in their month).
+pub fn themes() -> Vec<Palette> {
+    THEMES.iter().chain(SEASONAL.iter().filter(|t| crate::core::season::in_season(t.name))).copied().collect()
+}
+
 pub fn named(n: &str) -> Palette {
     if let Some(id) = n.strip_prefix("x:") {
         if let Some(x) = crate::core::extras::extras().theme(id) {
             return extra_palette(&x);
         }
     }
-    THEMES.iter().copied().find(|t| t.name == n).unwrap_or(THEMES[0])
+    THEMES.iter().chain(SEASONAL.iter()).copied().find(|t| t.name == n).unwrap_or(THEMES[0])
 }
 
 fn c(argb: u32) -> Color {

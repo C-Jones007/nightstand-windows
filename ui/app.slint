@@ -160,6 +160,55 @@ component PlaylistMenu inherits Rectangle {
     }
 }
 
+// The song's artists, each one a link to their page in Search.
+component ArtistLinks inherits Rectangle {
+    in property <[string]> names;
+    // Shown when there are no names (nothing playing).
+    in property <string> fallback;
+    in property <length> size: 12.5px;
+    in property <bool> centered;
+    callback open(string);
+    min-width: 0px;
+    height: names.length == 0 ? size * 1.35 : row.preferred-height;
+    clip: true;
+    if names.length == 0: Text {
+        width: parent.width;
+        text: fallback;
+        color: Theme.muted;
+        font-size: size;
+        horizontal-alignment: centered ? center : left;
+        overflow: elide;
+    }
+    row := HorizontalLayout {
+        alignment: centered ? center : start;
+        for n[i] in names: HorizontalLayout {
+            Rectangle {
+                width: name.preferred-width;
+                name := Text {
+                    text: n;
+                    color: link.has-hover ? Theme.text : Theme.muted;
+                    font-size: size;
+                }
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: Theme.text;
+                    visible: link.has-hover;
+                }
+                link := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open(n); }
+                }
+            }
+            if i < names.length - 1: Text {
+                text: i == names.length - 2 ? " & " : ", ";
+                color: Theme.muted;
+                font-size: size;
+            }
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     in property <string> window-title: "Nightstand Player";
     in property <image> app-icon: @image-url("../assets/app256.png");
@@ -184,6 +233,9 @@ export component AppWindow inherits Window {
     forward-focus: keys;
     in property <string> song-title: "Nothing playing";
     in property <string> song-artist: "Press play to shuffle your library";
+    // The artists one by one (empty when nothing plays), for the links to their pages.
+    in property <[string]> song-artists;
+    callback open-artist(string);
     in property <image> art;
     in property <string> from-label;
     in property <bool> playing;
@@ -355,12 +407,12 @@ export component AppWindow inherits Window {
                             horizontal-alignment: center;
                             overflow: elide;
                         }
-                        Text {
-                            text: song-artist;
-                            color: Theme.muted;
-                            font-size: 16px;
-                            horizontal-alignment: center;
-                            overflow: elide;
+                        ArtistLinks {
+                            names: song-artists;
+                            fallback: song-artist;
+                            size: 16px;
+                            centered: true;
+                            open(n) => { open-artist(n); }
                         }
                         Text {
                             text: status;
@@ -496,11 +548,10 @@ export component AppWindow inherits Window {
                         font-weight: 600;
                         overflow: elide;
                     }
-                    Text {
-                        text: song-artist;
-                        color: Theme.muted;
-                        font-size: 12.5px;
-                        overflow: elide;
+                    ArtistLinks {
+                        names: song-artists;
+                        fallback: song-artist;
+                        open(n) => { open-artist(n); }
                     }
                 }
                 VerticalLayout {
