@@ -46,3 +46,5 @@ Bug-report links are read from a local file at build time and are not part of th
 
 The taskbar player's placement idea comes from MechanicWB's
 [now-playing-taskbar-widget](https://github.com/mechanicwb2-hub/now-playing-taskbar-widget) (MIT).
+
+Song tempo data from [GetSongBPM.com](https://getsongbpm.com).
