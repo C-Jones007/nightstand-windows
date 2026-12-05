@@ -769,7 +769,7 @@ export component SettingsPage inherits Rectangle {
                 s-sound := SectionTitle { text: "SOUND"; }
                 ToggleRow {
                     label: "Volume leveler";
-                    info: "Keeps every song at about the same loudness. Music videos play with the album song's sound when YouTube Music has it.";
+                    info: "Turns loud songs down to match the rest. It never turns music up, so the loud parts of a song are never made softer. Music videos play with the album song's sound when YouTube Music has it.";
                     on: SettingsState.leveler;
                     toggled(v) => { SettingsState.set-leveler(v); }
                 }

@@ -16,6 +16,8 @@ All changes to Nightstand Player for Windows, newest first. Downloads are on the
   clock (fish, seaweed, coral, bubbles)
 
 ### Fixed
+- The music no longer gets softer at its loud parts: the volume leveler now only turns loud songs
+  down and never turns music up, so nothing has to squash the peaks
 - "Press play to shuffle your library" shows again under "Nothing playing" in the bottom bar
 - Artist pages: the banner and About scroll away with the page, so the songs get the room
 

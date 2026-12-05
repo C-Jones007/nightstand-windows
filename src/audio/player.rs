@@ -626,8 +626,9 @@ impl Player {
         let g = self.inner.lock().unwrap();
         let mut m = self.mixer.lock().unwrap();
         for d in 0..2 {
-            let gain = if self.engine.leveler.get() { self.engine.gain_for(g.decks[d].id.as_deref()).unwrap_or(0.0).clamp(-15.0, 6.0) as f64 } else { 0.0 };
-            // We mix ourselves, so quiet songs can be turned up a little too (up to +6 dB).
+            let gain = if self.engine.leveler.get() { self.engine.gain_for(g.decks[d].id.as_deref()).unwrap_or(0.0).clamp(-15.0, 0.0) as f64 } else { 0.0 };
+            // Loud songs are turned down; nothing is ever turned up, so the loud parts of a song
+            // never go past full level and nothing has to squash them (that was heard as dips).
             let level = 10f64.powf(gain / 20.0);
             m.decks[d].volume = (g.master * g.master * level * g.fade * g.fade * g.decks[d].xf).clamp(0.0, 2.0) as f32;
         }
