@@ -295,11 +295,11 @@ fn build_menu(ui: &AppWindow) {
     } else if e.playlists_loading.get() {
         "Reading your playlists"
     } else if e.genres_busy.get() {
-        "Sorting your likes into genres"
+        "Sorting your likes into groups"
     } else {
-        "Gets your latest likes, playlists and genres"
+        "Gets your latest likes, playlists and groups"
     };
-    rows.push(row("action", if working { "Syncing…" } else { "Resync playlists & genres" }, info, Image::default(), false, !working));
+    rows.push(row("action", if working { "Syncing…" } else { "Resync playlists & groups" }, info, Image::default(), false, !working));
     actions.push(MenuAction::Resync);
     let active = e.active_playlist.get();
     rows.push(row("row", "No playlist", "Your liked songs + similar songs", Image::default(), active.is_none(), true));
@@ -312,7 +312,7 @@ fn build_menu(ui: &AppWindow) {
     let groups: [(&str, Vec<Playlist>); 3] = [
         ("YouTube Music", pls.iter().filter(|p| !p.from_spotify).cloned().collect()),
         ("Spotify", pls.iter().filter(|p| p.from_spotify).cloned().collect()),
-        ("Genres (auto)", e.genre_playlists.get()),
+        ("Groups (auto)", e.genre_playlists.get()),
     ];
     let weak = ui.as_weak();
     for (label, group) in groups {
