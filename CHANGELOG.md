@@ -3,6 +3,10 @@
 All changes to Nightstand Player for Windows, newest first. Downloads are on the
 [releases page](https://github.com/C-Jones007/nightstand-windows/releases).
 
+## 2026-12-05 23:22
+
+- New: thanks to GetSongBPM.com for song tempo data.
+
 ## 2026-12-05 22:31
 
 - New: version 1.3.0 is ready, with the nine auto groups.
