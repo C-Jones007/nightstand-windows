@@ -3,6 +3,10 @@
 All changes to Nightstand Player for Windows, newest first. Downloads are on the
 [releases page](https://github.com/C-Jones007/nightstand-windows/releases).
 
+## 2026-12-05 22:31
+
+- New: version 1.3.0 is ready, with the nine auto groups.
+
 ## 2026-12-05 18:49
 
 - New: auto playlists now sort your likes into nine groups.
