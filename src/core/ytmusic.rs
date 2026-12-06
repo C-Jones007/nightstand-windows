@@ -506,6 +506,20 @@ impl YtMusic {
 
     /// A direct audio URL for video_id. AAC (m4a, itag 140) first, Opus (WebM) as the fallback.
     pub fn get_audio_stream(&self, video_id: &str) -> Option<AudioStream> {
+        let (found, bot_check) = self.audio_stream_once(video_id);
+        if found.is_some() || !bot_check {
+            return found;
+        }
+        // YouTube asked to "confirm you're not a bot": that sticks to the visitor id we keep
+        // sending. Start again with a fresh one (that usually passes).
+        log::w("YtMusic", format!("bot check for {video_id}: trying again with a new visitor id"));
+        *self.visitor_data.lock().unwrap() = None;
+        self.audio_stream_once(video_id).0
+    }
+
+    /// One try through every client. Also says whether a client was refused with the bot check.
+    fn audio_stream_once(&self, video_id: &str) -> (Option<AudioStream>, bool) {
+        let mut bot_check = false;
         if self.visitor_data.lock().unwrap().is_none() {
             self.post("visitor_id", json!({}), None, false);
         }
@@ -518,6 +532,8 @@ impl YtMusic {
             let Some(res) = self.post("player", json!({ "videoId": video_id, "contentCheckOk": true, "racyCheckOk": true }), Some(c), false) else { continue };
             let status = res.get("playabilityStatus").map(|p| j::s(p, "status")).unwrap_or_default();
             if !status.is_empty() && status != "OK" {
+                let reason = res.get("playabilityStatus").map(|p| j::s(p, "reason")).unwrap_or_default();
+                bot_check |= status == "LOGIN_REQUIRED" || reason.contains("not a bot");
                 log::w("YtMusic", format!("{}: {status} for {video_id}", c.name));
                 continue;
             }
@@ -553,12 +569,12 @@ impl YtMusic {
                 }
                 log::i("YtMusic", format!("{}: itag {} {kbps}kbps gain {:.1}dB for {video_id}", c.name, j::l(f, "itag", 0), stream.gain_db));
                 *self.last_winner.lock().unwrap() = Some(c.name);
-                return Some(stream);
+                return (Some(stream), bot_check);
             }
         }
-        let (s, name) = fallback?;
+        let Some((s, name)) = fallback else { return (None, bot_check) };
         *self.last_winner.lock().unwrap() = Some(name);
-        Some(s)
+        (Some(s), bot_check)
     }
 
     fn playable(&self, s: &AudioStream) -> bool {

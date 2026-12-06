@@ -3,6 +3,11 @@
 All changes to Nightstand Player for Windows, newest first. Downloads are on the
 [releases page](https://github.com/C-Jones007/nightstand-windows/releases).
 
+## 2026-12-06 15:30 (version 1.3.1)
+
+- Fixed: songs no longer fail with YouTube's "not a bot" check; the app tries again fresh.
+- Fixed: when songs can't play, the button shows paused and says why.
+
 ## 2026-12-06 00:28
 
 - New: the app opens on a Moods page with pictures.

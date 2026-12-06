@@ -430,6 +430,14 @@ impl Player {
         if g.errors_in_a_row <= 8 && g.index + 1 < g.queue.len() as i32 {
             let i = (g.index + 1) as usize;
             self.load_at(g, i, true);
+        } else {
+            // Giving up: show it as paused (not a pause button with nothing playing) and say why.
+            let many = g.errors_in_a_row > 8;
+            g.play_when_ready = false;
+            g.errors_in_a_row = 0;
+            drop(g);
+            self.engine.status.set(if many { "YouTube isn't letting songs play right now. Press play to try again in a minute.".into() } else { format!("Couldn't play “{title}”") });
+            self.publish();
         }
     }
 
