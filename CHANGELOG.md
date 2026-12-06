@@ -3,6 +3,39 @@
 All changes to Nightstand Player for Windows, newest first. Downloads are on the
 [releases page](https://github.com/C-Jones007/nightstand-windows/releases).
 
+## 2026-12-06 15:30 (version 1.3.1)
+
+- Fixed: songs no longer fail with YouTube's "not a bot" check; the app tries again fresh.
+- Fixed: when songs can't play, the button shows paused and says why.
+
+## 2026-12-06 00:28
+
+- New: the app opens on a Moods page with pictures.
+- New: tap a mood to play its songs, wildest first.
+- New: when a mood ends, the next calmer mood plays.
+- New: 25 moods, from Metal down to Sleep & Ambient.
+- New: Hip-Hop, Latin, K-Pop, Country, Reggae and more moods.
+- New: Christmas mood, shown only in December.
+- New: Korean and Hindi songs find their own moods.
+- Improved: Christmas songs stay out of the other moods.
+
+## 2026-12-05 23:22
+
+- New: thanks to GetSongBPM.com for song tempo data.
+
+## 2026-12-05 22:31
+
+- New: version 1.3.0 is ready, with the nine auto groups.
+
+## 2026-12-05 18:49
+
+- New: auto playlists now sort your likes into nine groups.
+- New: groups include Barbeque, Metal, Pop, Classics and Evening Jazz.
+- New: also Classical, Worship, Dance and Afrikaans groups.
+- Improved: songs without genre tags now find the right group.
+- Improved: groups learn from what YouTube Music plays together.
+- Improved: groups fill in gradually in the background.
+
 ## 1.2.7 (5 December 2026)
 
 ### New
