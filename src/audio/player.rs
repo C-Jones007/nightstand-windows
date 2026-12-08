@@ -49,6 +49,8 @@ struct Inner {
     play_when_ready: bool,
     repeat_one: bool,
     errors_in_a_row: i32,
+    /// Paused because YouTube is blocking songs: start again by itself when the block ends.
+    resume_when_unblocked: bool,
     own_since_similar: i32,
     /// Some(start, from deck, to deck, next index) while crossfading.
     crossfade: Option<(Instant, usize, usize)>,
@@ -96,6 +98,7 @@ impl Player {
                 play_when_ready: false,
                 repeat_one: false,
                 errors_in_a_row: 0,
+                resume_when_unblocked: false,
                 own_since_similar: 0,
                 crossfade: None,
                 master,
@@ -268,7 +271,13 @@ impl Player {
             return;
         }
         let a = g.active;
-        if g.decks[a].id.is_none() {
+        g.resume_when_unblocked = false;
+        // Nothing loaded, or the song failed to load (no sound to resume): load it again. Before,
+        // play did nothing after a failed song, so the button seemed dead.
+        let failed = g.decks[a].id.is_some() && !g.decks[a].loading && self.mixer.lock().unwrap().decks[a].song.is_none();
+        if g.decks[a].id.is_none() || failed {
+            self.engine.yt.try_again_now();
+            self.engine.status.set(String::new());
             let i = g.index.max(0) as usize;
             self.load_at(g, i, true);
             return;
@@ -424,6 +433,29 @@ impl Player {
                 }
             }
         }
+        // YouTube is blocking songs from this internet connection: every song would fail the same
+        // way, and skipping through them only makes the block last longer. Play the downloaded
+        // songs if there are any, else pause and try again by itself when the block ends.
+        if self.engine.yt.blocked() {
+            if let Some(off) = self.engine.offline.get() {
+                let t = off.tracks();
+                if !t.is_empty() {
+                    log::w("Player", "YouTube is blocking songs: playing the downloaded ones");
+                    self.engine.status.set("YouTube is blocking songs on this internet connection right now. Playing your downloaded songs.".into());
+                    self.set_queue(shuffled(&t), 0, true);
+                    return;
+                }
+            }
+            let mut g = self.inner.lock().unwrap();
+            g.play_when_ready = false;
+            g.errors_in_a_row = 0;
+            g.resume_when_unblocked = true;
+            drop(g);
+            let mins = self.engine.yt.blocked_minutes().max(1);
+            self.engine.status.set(format!("YouTube is blocking songs on this internet connection right now. Trying again by itself in {mins} min, or press play."));
+            self.publish();
+            return;
+        }
         // A song YouTube won't serve shouldn't stop the music: skip it (give up after 8 in a row).
         let mut g = self.inner.lock().unwrap();
         g.errors_in_a_row += 1;
@@ -444,8 +476,18 @@ impl Player {
     /// Checks 10 times a second: song ended, crossfade steps, fades, position for the screen.
     fn watch(self: Arc<Self>) {
         let mut last_publish = Instant::now();
+        let mut last_block_check = Instant::now();
         loop {
             std::thread::sleep(Duration::from_millis(100));
+            // Paused by a YouTube block that has ended: try the song again.
+            if last_block_check.elapsed() >= Duration::from_secs(5) {
+                last_block_check = Instant::now();
+                let resume = self.inner.lock().unwrap().resume_when_unblocked;
+                if resume && !self.engine.yt.blocked() {
+                    log::i("Player", "YouTube block should be over: trying the song again");
+                    self.play();
+                }
+            }
             // Songs that ran out.
             let ended: Vec<usize> = {
                 let mut m = self.mixer.lock().unwrap();

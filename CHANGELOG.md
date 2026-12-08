@@ -3,6 +3,11 @@
 All changes to Nightstand Player for Windows, newest first. Downloads are on the
 [releases page](https://github.com/C-Jones007/nightstand-windows/releases).
 
+## 2026-12-08 17:40 (version 1.3.2)
+
+- Fixed: when YouTube blocks songs on your internet connection, the app no longer skips through song after song; it plays your downloaded songs, or pauses, says why and tries again by itself.
+- Fixed: pressing play after a song couldn't load now tries that song again (before, the button did nothing).
+
 ## 2026-12-06 15:30 (version 1.3.1)
 
 - Fixed: songs no longer fail with YouTube's "not a bot" check; the app tries again fresh.

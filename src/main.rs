@@ -22,6 +22,11 @@ fn main() -> Result<(), slint::PlatformError> {
         for t in e.library.get().iter().take(3) { println!("{} -> {}", t.title, e.resolve(&t.id()).is_some()); }
         return Ok(());
     }
+    if args.first().map(String::as_str) == Some("--ytprobe") {
+        let e = core::engine::engine();
+        e.yt.probe(args.get(1).map(String::as_str).unwrap_or("QMUJ3934iWI"));
+        return Ok(());
+    }
     if args.first().map(String::as_str) == Some("--playtest") {
         play_test();
         return Ok(());
@@ -177,7 +182,8 @@ fn play_test() {
     let p = audio::player::player();
     audio::smtc::start();
     p.play();
-    for _ in 0..45 {
+    let secs = std::env::var("NS_PLAYTEST_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(45);
+    for _ in 0..secs {
         std::thread::sleep(std::time::Duration::from_secs(1));
         let n = p.now.get();
         if n.is_playing && n.position_ms > 3000 && n.position_ms < 6000 && n.index == 0 { p.seek_to(n.duration_ms - 14000); }
