@@ -515,6 +515,12 @@ impl Engine {
         Some(s)
     }
 
+    /// The YouTube video to play a track in YouTube Music's web player. Blocks.
+    pub fn web_video_id(&self, id: &str) -> Option<String> {
+        let t = self.track_of(Some(id))?;
+        self.audio_video_id(&t)
+    }
+
     /// Looks up a song's audio link ahead of time. Blocks.
     pub fn prefetch(&self, id: &str) {
         if self.offline.get().and_then(|o| o.local_file(id)).is_some() {

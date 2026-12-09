@@ -3,6 +3,14 @@
 All changes to Nightstand Player for Windows, newest first. Downloads are on the
 [releases page](https://github.com/C-Jones007/nightstand-windows/releases).
 
+## 2026-12-08 21:30
+
+- New: when YouTube won't give a song's sound (like its "confirm you're not a bot" block), the song now plays in YouTube Music's own web player, hidden, using your YouTube Music sign-in. Its sound goes through Nightstand, so play, pause, next, seek, volume, crossfade, the EQ and the sound bars all work. Next takes about a second.
+
+## 2026-12-08 19:05
+
+- Fixed: songs played from your downloads now say "From your downloaded songs" (they said the mood or playlist).
+
 ## 2026-12-08 17:40 (version 1.3.2)
 
 - Fixed: when YouTube blocks songs on your internet connection, the app no longer skips through song after song; it plays your downloaded songs, or pauses, says why and tries again by itself.

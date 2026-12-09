@@ -476,6 +476,9 @@ fn show_queue(ui: &AppWindow, weak: &Weak<AppWindow>) {
 
 fn from_label(t: &Track) -> String {
     let e = engine();
+    if crate::audio::player::player().playing_downloads() {
+        return "From your downloaded songs".into();
+    }
     match (t.source, e.active_playlist.get()) {
         (Source::Similar, _) => "Similar song".into(),
         (Source::Search, _) => "From search".into(),
