@@ -181,6 +181,7 @@ fn audio_watch(secs: u64) {
 fn play_test() {
     let p = audio::player::player();
     audio::smtc::start();
+    p.mute_for_test();
     p.play();
     let secs = std::env::var("NS_PLAYTEST_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(45);
     for _ in 0..secs {
