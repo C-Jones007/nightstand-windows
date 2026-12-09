@@ -24,8 +24,12 @@ use symphonia::core::units::Time;
 
 /// One song, decoded as it plays.
 pub struct Song {
-    format: Box<dyn FormatReader>,
-    decoder: Box<dyn Decoder>,
+    format: Option<Box<dyn FormatReader>>,
+    decoder: Option<Box<dyn Decoder>>,
+    /// Sound from YouTube Music's web player i (audio/web.rs) instead of a file.
+    live: Option<(usize, std::sync::Arc<super::web::Live>)>,
+    /// Frames of silence left in pending while waiting for the web player (not counted as played).
+    silent: usize,
     track_id: u32,
     pub rate: u32,
     channels: usize,
@@ -105,8 +109,10 @@ impl Song {
         };
         Ok(Song {
             track_id: track.id,
-            format,
-            decoder,
+            format: Some(format),
+            decoder: Some(decoder),
+            live: None,
+            silent: 0,
             rate,
             channels: params.channels.map(|c| c.count()).unwrap_or(2).max(1),
             pending: vec![],
@@ -122,15 +128,56 @@ impl Song {
         })
     }
 
+    /// A song played from web player i's sound (its rate must be known: some sound has come).
+    pub fn live(i: usize, l: std::sync::Arc<super::web::Live>, duration_ms: i64) -> Song {
+        let rate = l.rate.load(std::sync::atomic::Ordering::Relaxed).max(8000);
+        Song {
+            format: None,
+            decoder: None,
+            live: Some((i, l)),
+            silent: 0,
+            track_id: 0,
+            rate,
+            channels: 2,
+            pending: vec![],
+            pending_pos: 0,
+            played: 0,
+            duration_ms,
+            ended: false,
+            frac: 0.0,
+            win: Box::new([[0.0; 2]; 2 * TAPS]),
+            win_pos: 0,
+            tail: 0,
+            filter: None,
+        }
+    }
+
+    pub fn is_live(&self) -> bool {
+        self.live.is_some()
+    }
+
     pub fn position_ms(&self) -> i64 {
         (self.played as i64 * 1000) / self.rate as i64
     }
 
     pub fn seek(&mut self, ms: i64) {
+        if let Some((i, _)) = &self.live {
+            super::web::seek(*i, ms);
+            self.pending.clear();
+            self.pending_pos = 0;
+            self.silent = 0;
+            self.played = (ms.max(0) as u64 * self.rate as u64) / 1000;
+            self.ended = false;
+            self.win.fill([0.0; 2]);
+            self.tail = 0;
+            self.frac = 0.0;
+            return;
+        }
         let to = SeekTo::Time { time: Time::from(ms.max(0) as f64 / 1000.0), track_id: Some(self.track_id) };
-        match self.format.seek(SeekMode::Accurate, to) {
+        let (Some(format), Some(decoder)) = (self.format.as_mut(), self.decoder.as_mut()) else { return };
+        match format.seek(SeekMode::Accurate, to) {
             Ok(done) => {
-                self.decoder.reset();
+                decoder.reset();
                 self.pending.clear();
                 self.pending_pos = 0;
                 self.played = done.actual_ts;
@@ -145,15 +192,37 @@ impl Song {
 
     /// Decodes the next packet into pending. False at the end of the song.
     fn refill(&mut self) -> bool {
+        if let Some((_, l)) = &self.live {
+            let mut b = l.buf.lock().unwrap();
+            self.pending.clear();
+            self.pending_pos = 0;
+            if b.is_empty() {
+                if l.ended.load(std::sync::atomic::Ordering::Relaxed) {
+                    return false;
+                }
+                // Waiting for the web player: a moment of silence.
+                self.pending.resize(256 * 2, 0.0);
+                self.silent = 256;
+                return true;
+            }
+            let n = b.len().min(1024);
+            for f in b.drain(..n) {
+                self.pending.push(f[0]);
+                self.pending.push(f[1]);
+            }
+            self.silent = 0;
+            return true;
+        }
+        let (Some(format), Some(decoder)) = (self.format.as_mut(), self.decoder.as_mut()) else { return false };
         loop {
-            let packet = match self.format.next_packet() {
+            let packet = match format.next_packet() {
                 Ok(p) => p,
                 Err(_) => return false,
             };
             if packet.track_id() != self.track_id {
                 continue;
             }
-            match self.decoder.decode(&packet) {
+            match decoder.decode(&packet) {
                 Ok(buf) => {
                     let mut sb = SampleBuffer::<f32>::new(buf.capacity() as u64, *buf.spec());
                     sb.copy_interleaved_ref(buf);
@@ -178,7 +247,11 @@ impl Song {
         let p = &self.pending[self.pending_pos..];
         let f = if self.channels == 1 { [p[0], p[0]] } else { [p[0], p[1]] };
         self.pending_pos += self.channels;
-        self.played += 1;
+        if self.silent > 0 {
+            self.silent -= 1;
+        } else {
+            self.played += 1;
+        }
         Some(f)
     }
 

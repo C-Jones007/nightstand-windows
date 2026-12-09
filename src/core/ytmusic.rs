@@ -520,6 +520,9 @@ impl YtMusic {
             let mins = [2u64, 5, 10, 15][(n as usize - 1).min(3)];
             *b = Some((Instant::now() + Duration::from_secs(mins * 60), n));
             log::w("YtMusic", format!("BLOCKED: YouTube wants every player to sign in (bot check), {n} time(s) in a row; not asking again for {mins} min"));
+            drop(b);
+            // Songs now play through YouTube Music's web player: open it now, so it is ready.
+            crate::audio::web::warm_up();
         }
         found
     }

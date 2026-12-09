@@ -226,10 +226,20 @@ fn play_test() {
     p.mute_for_test();
     p.play();
     let secs = std::env::var("NS_PLAYTEST_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(45);
-    for _ in 0..secs {
+    // NS_PLAYTEST_BUTTONS=1: press pause, play and next instead of jumping to the song's end.
+    let buttons = std::env::var_os("NS_PLAYTEST_BUTTONS").is_some();
+    for i in 0..secs {
         std::thread::sleep(std::time::Duration::from_secs(1));
+        if buttons {
+            match i {
+                15 => { println!("-- pause"); p.pause(); }
+                20 => { println!("-- play"); p.play(); }
+                25 => { println!("-- next"); p.next(); }
+                _ => {}
+            }
+        }
         let n = p.now.get();
-        if n.is_playing && n.position_ms > 3000 && n.position_ms < 6000 && n.index == 0 { p.seek_to(n.duration_ms - 14000); }
+        if !buttons && n.is_playing && n.position_ms > 3000 && n.position_ms < 6000 && n.index == 0 { p.seek_to(n.duration_ms - 14000); }
         println!(
             "{} | playing={} buffering={} {}s/{}s [{}/{}]",
             n.track.map(|t| t.title).unwrap_or_default(),
