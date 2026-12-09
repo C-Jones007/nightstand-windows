@@ -16,3 +16,4 @@ pub mod season;
 pub mod bugreports;
 pub mod commands;
 pub mod widget;
+pub mod signin_fresh;

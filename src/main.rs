@@ -12,6 +12,10 @@ fn main() -> Result<(), slint::PlatformError> {
         std::env::set_var("SLINT_BACKEND", "winit-software");
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--signinfresh") {
+        core::signin_fresh::now();
+        return Ok(());
+    }
     if args.first().map(String::as_str) == Some("--resolvetest") {
         let e = core::engine::engine();
         e.load_playlists(true);
@@ -50,6 +54,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     audio::smtc::start();
     core::offline::start();
+    core::signin_fresh::start();
     core::widget::start();
     // Look for a newer version once a day (only the installed app; test builds when pretending
     // to be an older version).
