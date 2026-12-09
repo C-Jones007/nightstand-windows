@@ -12,6 +12,10 @@ fn main() -> Result<(), slint::PlatformError> {
         std::env::set_var("SLINT_BACKEND", "winit-software");
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--eqtest") {
+        eq_test();
+        return Ok(());
+    }
     if args.first().map(String::as_str) == Some("--signinfresh") {
         core::signin_fresh::now();
         return Ok(());
@@ -70,6 +74,44 @@ fn main() -> Result<(), slint::PlatformError> {
 }
 
 /// Checks that the saved settings and library can be read (prints counts only, never secrets).
+/// Test tones through the equalizer: how much each preset turns 62 Hz, 1 kHz and 8 kHz up or down.
+fn eq_test() {
+    use audio::eq;
+    let rate = 48000u32;
+    let tone = |hz: f64| -> Vec<[f32; 2]> {
+        (0..rate as usize)
+            .map(|i| {
+                let s = (0.2 * (2.0 * std::f64::consts::PI * hz * i as f64 / rate as f64).sin()) as f32;
+                [s, s]
+            })
+            .collect()
+    };
+    let rms = |b: &[[f32; 2]]| {
+        let tail = &b[b.len() / 2..];
+        (tail.iter().map(|f| (f[0] as f64).powi(2)).sum::<f64>() / tail.len() as f64).sqrt()
+    };
+    for preset in ["Flat", "Bass boost", "Treble boost", "Vocal"] {
+        let bands = eq::PRESETS.iter().find(|p| p.0 == preset).map(|p| p.1).unwrap_or_default();
+        eq::change_live(|e| {
+            e.on = true;
+            e.preset = preset.into();
+            e.bands = bands;
+            e.auto_preamp = false;
+            e.preamp_db = 0.0;
+            e.limiter = false;
+        });
+        let mut row = format!("{preset:>12}:");
+        for hz in [62.0, 1000.0, 8000.0] {
+            let mut p = eq::Processor::default();
+            let mut b = tone(hz);
+            let before = rms(&b);
+            p.process(&mut b, rate);
+            row += &format!("   {hz:>5} Hz {:+5.1} dB", 20.0 * (rms(&b) / before).log10());
+        }
+        println!("{row}");
+    }
+}
+
 fn self_test() {
     let prefs = core::prefs::Prefs::new();
     let store = core::store::Store::new();
