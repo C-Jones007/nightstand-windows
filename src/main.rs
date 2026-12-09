@@ -16,6 +16,21 @@ fn main() -> Result<(), slint::PlatformError> {
         core::signin_fresh::now();
         return Ok(());
     }
+    if args.first().map(String::as_str) == Some("--moodstest") {
+        // The moods (auto groups) as the Moods page shows them, wildest first, and what plays.
+        let e = core::engine::engine();
+        e.load_playlists(false);
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        let all = e.genre_playlists.get();
+        println!("{} moods", all.len());
+        for p in &all {
+            let q = e.group_queue(&p.name);
+            let next = e.next_group(&p.name).map(|n| n.name).unwrap_or_else(|| "-".into());
+            let first: Vec<String> = q.iter().take(2).map(|t| format!("{} - {}", t.artist, t.title)).collect();
+            println!("{:>20}: {:>4} songs, then {:<18} first: {}", p.name, q.len(), next, first.join(" | "));
+        }
+        return Ok(());
+    }
     if args.first().map(String::as_str) == Some("--resolvetest") {
         let e = core::engine::engine();
         e.load_playlists(true);
