@@ -11,6 +11,7 @@ use reqwest::blocking::Client as Http;
 use serde_json::{json, Map, Value};
 use sha1::Digest;
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq)]
 struct Client {
@@ -93,6 +94,9 @@ pub struct YtMusic {
     prefs: Arc<Prefs>,
     last_winner: Mutex<Option<&'static str>>,
     visitor_data: Mutex<Option<String>>,
+    /// Set when YouTube refuses every client with "confirm you're not a bot" (it blocks this
+    /// internet connection for a while): (don't ask again before, blocks in a row).
+    block: Mutex<Option<(Instant, u32)>>,
 }
 
 static THUMB_SIZE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"=w\d+-h\d+").unwrap());
@@ -100,7 +104,7 @@ static DURATION: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^
 
 impl YtMusic {
     pub fn new(http: Http, prefs: Arc<Prefs>) -> Self {
-        YtMusic { http, prefs, last_winner: Mutex::new(None), visitor_data: Mutex::new(None) }
+        YtMusic { http, prefs, last_winner: Mutex::new(None), visitor_data: Mutex::new(None), block: Mutex::new(None) }
     }
 
     pub fn signed_in(&self) -> bool {
@@ -493,6 +497,64 @@ impl YtMusic {
 
     /// A direct audio URL for video_id. AAC (m4a, itag 140) first, Opus (WebM) as the fallback.
     pub fn get_audio_stream(&self, video_id: &str) -> Option<AudioStream> {
+        if self.blocked() {
+            return None; // asking now only makes YouTube's block last longer
+        }
+        let (found, bot_check, _) = self.audio_stream_once(video_id);
+        if found.is_some() || !bot_check {
+            self.unblocked(found.is_some());
+            return found;
+        }
+        // YouTube asked to "confirm you're not a bot": that sticks to the visitor id we keep
+        // sending. Start again with a fresh one (that usually passes).
+        log::w("YtMusic", format!("bot check for {video_id}: trying again with a new visitor id"));
+        *self.visitor_data.lock().unwrap() = None;
+        let (found, _, all_bot) = self.audio_stream_once(video_id);
+        if found.is_some() {
+            self.unblocked(true);
+        } else if all_bot && !self.blocked() {
+            // Every kind of player was refused twice: YouTube is blocking this internet connection
+            // (all the PCs and phones on it). Stop asking for a while, longer each time.
+            let mut b = self.block.lock().unwrap();
+            let n = b.map(|x| x.1).unwrap_or(0) + 1;
+            let mins = [2u64, 5, 10, 15][(n as usize - 1).min(3)];
+            *b = Some((Instant::now() + Duration::from_secs(mins * 60), n));
+            log::w("YtMusic", format!("BLOCKED: YouTube wants every player to sign in (bot check), {n} time(s) in a row; not asking again for {mins} min"));
+        }
+        found
+    }
+
+    /// True while YouTube is blocking songs from this internet connection (see get_audio_stream).
+    pub fn blocked(&self) -> bool {
+        matches!(*self.block.lock().unwrap(), Some((until, _)) if Instant::now() < until)
+    }
+
+    /// Minutes until the next try while blocked (0 when not blocked).
+    pub fn blocked_minutes(&self) -> u64 {
+        match *self.block.lock().unwrap() {
+            Some((until, _)) => until.saturating_duration_since(Instant::now()).as_secs().div_ceil(60),
+            None => 0,
+        }
+    }
+
+    /// Lets the next song try YouTube at once (the play button), keeping the count of blocks.
+    pub fn try_again_now(&self) {
+        if let Some((until, _)) = self.block.lock().unwrap().as_mut() {
+            *until = Instant::now();
+        }
+    }
+
+    fn unblocked(&self, played: bool) {
+        if played && self.block.lock().unwrap().take().is_some() {
+            log::i("YtMusic", "YouTube lets songs play again");
+        }
+    }
+
+    /// One try through every client. Also says whether a client was refused with the bot check,
+    /// and whether every client that answered was.
+    fn audio_stream_once(&self, video_id: &str) -> (Option<AudioStream>, bool, bool) {
+        let mut bot_check = false;
+        let (mut answered, mut bots) = (0, 0);
         if self.visitor_data.lock().unwrap().is_none() {
             self.post("visitor_id", json!({}), None, false);
         }
@@ -503,8 +565,14 @@ impl YtMusic {
         let mut fallback: Option<(AudioStream, &'static str)> = None;
         for c in order {
             let Some(res) = self.post("player", json!({ "videoId": video_id, "contentCheckOk": true, "racyCheckOk": true }), Some(c), false) else { continue };
+            answered += 1;
             let status = res.get("playabilityStatus").map(|p| j::s(p, "status")).unwrap_or_default();
             if !status.is_empty() && status != "OK" {
+                let reason = res.get("playabilityStatus").map(|p| j::s(p, "reason")).unwrap_or_default();
+                bot_check |= status == "LOGIN_REQUIRED" || reason.contains("not a bot");
+                if reason.contains(" bot") {
+                    bots += 1;
+                }
                 log::w("YtMusic", format!("{}: {status} for {video_id}", c.name));
                 continue;
             }
@@ -540,12 +608,35 @@ impl YtMusic {
                 }
                 log::i("YtMusic", format!("{}: itag {} {kbps}kbps gain {:.1}dB for {video_id}", c.name, j::l(f, "itag", 0), stream.gain_db));
                 *self.last_winner.lock().unwrap() = Some(c.name);
-                return Some(stream);
+                return (Some(stream), bot_check, false);
             }
         }
-        let (s, name) = fallback?;
+        let Some((s, name)) = fallback else { return (None, bot_check, answered > 0 && bots == answered) };
         *self.last_winner.lock().unwrap() = Some(name);
-        Some(s)
+        (Some(s), bot_check, false)
+    }
+
+
+    /// Debug only (`--ytprobe ID`): how each client answers for one song, signed in and not.
+    pub fn probe(&self, video_id: &str) {
+        let tv = Client { name: "TVHTML5", version: "7.20250923.13.00".into(), name_id: "7", user_agent: "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version", host: "https://www.youtube.com/youtubei/v1", extra: vec![] };
+        let web = Client { name: "WEB", version: "2.20251201.01.00".into(), name_id: "1", user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36", host: "https://www.youtube.com/youtubei/v1", extra: vec![] };
+        let mut all = vec![web_remix(), tv, web];
+        all.extend(audio_clients());
+        println!("signed in: {}", self.signed_in());
+        for auth in [false, true] {
+            for c in &all {
+                let Some(res) = self.post("player", json!({ "videoId": video_id, "contentCheckOk": true, "racyCheckOk": true }), Some(c), auth) else { println!("{} auth={auth}: no answer", c.name); continue };
+                let ps = res.get("playabilityStatus");
+                let status = ps.map(|p| j::s(p, "status")).unwrap_or_default();
+                let reason = ps.map(|p| j::s(p, "reason")).unwrap_or_default();
+                let f: Vec<Value> = match j::path(&res, &["streamingData", "adaptiveFormats"]) { Some(Value::Array(a)) => a.clone(), _ => vec![] };
+                let au: Vec<&Value> = f.iter().filter(|x| j::s(x, "mimeType").starts_with("audio/")).collect();
+                let direct = au.iter().filter(|x| x.get("url").is_some()).count();
+                let ciph = au.iter().filter(|x| x.get("signatureCipher").is_some()).count();
+                println!("{} auth={auth}: {status} '{}' audio={} direct={direct} ciphered={ciph}", c.name, reason.chars().take(50).collect::<String>(), au.len());
+            }
+        }
     }
 
     fn playable(&self, s: &AudioStream) -> bool {
