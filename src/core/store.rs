@@ -2,7 +2,7 @@
 //! covers, as files in %LOCALAPPDATA%\Nightstand (the same files the C# app uses).
 
 use super::track::{Playlist, Track};
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Serialize};
 use sha1::Digest;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -11,14 +11,6 @@ pub struct Store {
     dir: PathBuf,
     covers: PathBuf,
     lists: PathBuf,
-}
-
-/// Genre → colour and artist → count, read from YouTube Music's genre pages.
-#[derive(Clone, Debug, Serialize, Deserialize, Default)]
-#[serde(rename_all = "PascalCase")]
-pub struct GenreArtists {
-    pub color: i64,
-    pub artists: HashMap<String, i32>,
 }
 
 impl Default for Store {
@@ -71,12 +63,22 @@ impl Store {
         Self::save(&self.lists.join(Self::safe_name(id) + ".json"), &l)
     }
 
-    pub fn genre_artists_map(&self) -> HashMap<String, GenreArtists> { Self::load(&self.dir.join("genre_artists.json")) }
-    pub fn save_genre_artists(&self, m: &HashMap<String, GenreArtists>) { Self::save(&self.dir.join("genre_artists.json"), m) }
 
     /// Genre → the ids of your liked songs sorted into it.
     pub fn genres(&self) -> HashMap<String, Vec<String>> { Self::load(&self.dir.join("genres.json")) }
     pub fn save_genres(&self, m: &HashMap<String, Vec<String>>) { Self::save(&self.dir.join("genres.json"), m) }
+
+    /// Each liked song's YouTube Music radio, by track id (None: looked up, but YouTube had nothing).
+    pub fn radios(&self) -> HashMap<String, Option<super::groups::RadioInfo>> { Self::load(&self.dir.join("song_radio.json")) }
+    pub fn save_radios(&self, m: &HashMap<String, Option<super::groups::RadioInfo>>) { Self::save(&self.dir.join("song_radio.json"), m) }
+
+    /// Each artist's "Fans might also like" list (name, channel id), by artist id.
+    pub fn related(&self) -> HashMap<String, Vec<(String, String)>> { Self::load(&self.dir.join("artist_related.json")) }
+    pub fn save_related(&self, m: &HashMap<String, Vec<(String, String)>>) { Self::save(&self.dir.join("artist_related.json"), m) }
+
+    /// How wild each liked song is, 0 (calm and soft) to 1 (fast and loud), by track id.
+    pub fn energy(&self) -> HashMap<String, f32> { Self::load(&self.dir.join("song_energy.json")) }
+    pub fn save_energy(&self, m: &HashMap<String, f32>) { Self::save(&self.dir.join("song_energy.json"), m) }
 
     pub fn cover_path(&self, url: &str) -> PathBuf {
         // Offline songs keep their cover next to the song.

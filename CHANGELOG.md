@@ -3,6 +3,11 @@
 All changes to Nightstand Player for Windows, newest first. Downloads are on the
 [releases page](https://github.com/C-Jones007/nightstand-windows/releases).
 
+## 2026-12-09 (1.3.1 beta: 1.2.7 player with the tested new features)
+
+- New: built on 1.2.7's player, with the features that passed testing added back: moods, the "not a bot" fix, the block guard and the web player.
+- New: your YouTube Music and Spotify sign-ins are kept fresh (a minute after start, then every 6 hours), so you don't have to sign in again.
+
 ## 2026-12-08 21:30
 
 - New: when YouTube won't give a song's sound (like its "confirm you're not a bot" block), the song now plays in YouTube Music's own web player, hidden, using your YouTube Music sign-in. Its sound goes through Nightstand, so play, pause, next, seek, volume, crossfade, the EQ and the sound bars all work. Next takes about a second.

@@ -150,7 +150,6 @@ impl Prefs {
     // How the clock pictures move: 0 = ready-made loop, 1 = drawn live every frame, 2 = still.
     l_pref!(clock_motion, set_clock_motion, "clock_motion", 0);
     l_pref!(crossfade_sec, set_crossfade_sec, "crossfade", 8);
-    l_pref!(genres_built_at, set_genres_built_at, "genres_built", 0);
     l_pref!(last_update_check, set_last_update_check, "update_checked", 0);
     s_pref!(update_snoozed_tag, set_update_snoozed_tag, "update_snoozed", "");
     l_pref!(update_snoozed_until, set_update_snoozed_until, "update_snoozed_until", 0);
