@@ -7,7 +7,10 @@ use super::log;
 use std::time::Duration;
 
 const EVERY: Duration = Duration::from_secs(6 * 3600);
-const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36";
+// The same browser name as the sign-in (Edge) and the YouTube Music requests (see debuglog::web_ua).
+fn ua() -> &'static str {
+    super::debuglog::web_ua()
+}
 
 pub fn start() {
     std::thread::Builder::new()
@@ -39,7 +42,7 @@ fn youtube() {
     let prefs = &engine().prefs;
     let Some(cookie) = prefs.youtube_cookie() else { return };
     let Some(http) = client() else { return };
-    let r = match http.get("https://music.youtube.com/").header("User-Agent", UA).header("Cookie", &cookie).send() {
+    let r = match http.get("https://music.youtube.com/").header("User-Agent", ua()).header("Cookie", &cookie).send() {
         Ok(r) => r,
         Err(e) => {
             log::w("SignIn", format!("YouTube Music: couldn't check the sign-in ({e})"));
@@ -55,13 +58,14 @@ fn youtube() {
     }
     let signed_in = body.contains("\"LOGGED_IN\":true");
     log::i("SignIn", format!("YouTube Music: HTTP {status}, still signed in: {signed_in}, {n} cookie(s) updated"));
+    super::debuglog::youtube("signin-refresh", "web page", status, 0, None, &format!("still signed in: {signed_in}, {n} cookie(s) updated"));
 }
 
 fn spotify() {
     let prefs = &engine().prefs;
     let Some(dc) = prefs.spotify_sp_dc() else { return };
     let Some(http) = client() else { return };
-    let r = match http.get("https://open.spotify.com/").header("User-Agent", UA).header("Cookie", format!("sp_dc={dc}")).send() {
+    let r = match http.get("https://open.spotify.com/").header("User-Agent", ua()).header("Cookie", format!("sp_dc={dc}")).send() {
         Ok(r) => r,
         Err(e) => {
             log::w("SignIn", format!("Spotify: couldn't check the sign-in ({e})"));

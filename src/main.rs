@@ -76,6 +76,7 @@ fn main() -> Result<(), slint::PlatformError> {
         core::commands::send_to_running(&cmd);
         return Ok(());
     }
+    core::debuglog::start();
     audio::smtc::start();
     core::offline::start();
     core::signin_fresh::start();
@@ -237,6 +238,7 @@ fn audio_watch(secs: u64) {
 
 fn play_test() {
     let p = audio::player::player();
+    core::debuglog::start();
     audio::smtc::start();
     p.mute_for_test();
     p.play();

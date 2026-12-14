@@ -254,6 +254,8 @@ export component AppWindow inherits Window {
     in property <string> groups-note;
     callback pick-group(int);
     in property <string> status;
+    // Beta: why the last song was skipped or couldn't play, in red under the song (3 minutes).
+    in property <string> problem;
     in-out property <bool> menu-open: false;
     in property <[SearchRow]> search-rows;
     in property <bool> search-busy;
@@ -430,6 +432,14 @@ export component AppWindow inherits Window {
                             font-size: 12px;
                             horizontal-alignment: center;
                             visible: status != "";
+                        }
+                        if problem != "": Text {
+                            text: "⚠ " + problem;
+                            color: #ff5c5c;
+                            font-size: 12.5px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
                         }
                     }
                     // Up next

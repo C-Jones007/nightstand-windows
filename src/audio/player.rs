@@ -6,6 +6,7 @@ use super::fetch;
 use super::web;
 use super::output::{self, SharedMixer, Song};
 use crate::core::engine::{engine, is_online, shuffled, Engine};
+use crate::core::debuglog;
 use crate::core::log;
 use crate::core::prop::Prop;
 use crate::core::track::{Source, Track};
@@ -191,6 +192,7 @@ impl Player {
     fn load_at(self: &Arc<Self>, mut g: std::sync::MutexGuard<'_, Inner>, i: usize, play: bool) {
         g.index = i as i32;
         let t = g.queue[i].clone();
+        debuglog::info("song", "now loading", Some(&t), &[("queue_position", format!("{}/{}", i + 1, g.queue.len()))]);
         let a = g.active;
         self.load_deck(&mut g, a, &t, play);
         g.play_when_ready = play;
@@ -252,6 +254,7 @@ impl Player {
                     g.decks[deck].live = Some(web::load(deck, &vid, play));
                     drop(g);
                     log::i("Player", format!("{title}: {why}; playing it through YouTube Music's web player"));
+                    debuglog::info("web-player", &format!("{why}; playing it through YouTube Music's web player"), me.engine.track_of(Some(&id)).as_ref(), &[]);
                     me.publish();
                 }
                 Err(why) => {
@@ -464,30 +467,51 @@ impl Player {
 
     fn on_failed(self: &Arc<Self>, title: &str, id: &str, why: &str) {
         log::w("Player", format!("couldn't play {title}: {why}"));
+        let track = self.engine.track_of(Some(id));
+        // Why, in plain words: what YouTube said, else what the player said.
+        let why = self.engine.problem_for(id).unwrap_or_else(|| why.to_string());
+        let (pos, count, errors) = {
+            let g = self.inner.lock().unwrap();
+            (g.index + 1, g.queue.len(), g.errors_in_a_row + 1)
+        };
+        debuglog::error(
+            "song-failed",
+            &why,
+            track.as_ref(),
+            &[("queue_position", format!("{pos}/{count}")), ("errors_in_a_row", errors.to_string()), ("youtube_blocked", self.engine.yt.blocked().to_string())],
+        );
         self.engine.forget_stream(Some(id));
+        // Downloaded songs to fall back on: only ones from the list you chose (a mood, playlist,
+        // album or artist), never your whole library mixed in. With no list, any download.
+        let in_list = self.engine.active_playlist.get().is_some();
+        let downloads = || -> Vec<Track> {
+            let Some(off) = self.engine.offline.get() else { return vec![] };
+            let queued: std::collections::HashSet<String> = self.queue().iter().map(Track::id).collect();
+            shuffled(&off.tracks().into_iter().filter(|t| !in_list || queued.contains(&t.id())).collect::<Vec<_>>())
+        };
         if !is_online() {
-            if let Some(off) = self.engine.offline.get() {
-                let t = off.tracks();
-                if !t.is_empty() {
-                    self.set_queue(shuffled(&t), 0, true);
-                    self.inner.lock().unwrap().downloads_queue = true;
-                    return;
-                }
+            let t = downloads();
+            if !t.is_empty() {
+                self.engine.report_problem(format!("No internet: playing {} downloaded songs from this list", t.len()));
+                debuglog::info("offline", &format!("playing {} downloaded songs", t.len()), None, &[("only_this_list", in_list.to_string())]);
+                self.set_queue(t, 0, true);
+                self.inner.lock().unwrap().downloads_queue = true;
+                return;
             }
         }
         // YouTube is blocking songs from this internet connection: every song would fail the same
         // way, and skipping through them only makes the block last longer. Play the downloaded
-        // songs if there are any, else pause and try again by itself when the block ends.
+        // songs from this list if there are any, else pause and try again by itself when the block ends.
         if self.engine.yt.blocked() {
-            if let Some(off) = self.engine.offline.get() {
-                let t = off.tracks();
-                if !t.is_empty() {
-                    log::w("Player", "YouTube is blocking songs: playing the downloaded ones");
-                    self.engine.status.set("YouTube is blocking songs on this internet connection right now. Playing your downloaded songs.".into());
-                    self.set_queue(shuffled(&t), 0, true);
-                    self.inner.lock().unwrap().downloads_queue = true;
-                    return;
-                }
+            let t = downloads();
+            if !t.is_empty() {
+                log::w("Player", "YouTube is blocking songs: playing the downloaded ones");
+                self.engine.report_problem(format!("Couldn't play “{title}”: {why}. Playing the {} downloaded songs from this list.", t.len()));
+                self.engine.status.set("YouTube is blocking songs on this internet connection right now. Playing your downloaded songs.".into());
+                debuglog::info("block-guard", &format!("playing {} downloaded songs", t.len()), None, &[("only_this_list", in_list.to_string())]);
+                self.set_queue(t, 0, true);
+                self.inner.lock().unwrap().downloads_queue = true;
+                return;
             }
             let mut g = self.inner.lock().unwrap();
             g.play_when_ready = false;
@@ -495,23 +519,34 @@ impl Player {
             g.resume_when_unblocked = true;
             drop(g);
             let mins = self.engine.yt.blocked_minutes().max(1);
+            self.engine.report_problem(format!("Paused: {why}. Trying again by itself in {mins} min, or press play."));
             self.engine.status.set(format!("YouTube is blocking songs on this internet connection right now. Trying again by itself in {mins} min, or press play."));
+            debuglog::info("block-guard", &format!("paused, trying again in {mins} min"), None, &[]);
             self.publish();
             return;
         }
-        // A song YouTube won't serve shouldn't stop the music: skip it (give up after 8 in a row).
+        // One song YouTube won't serve shouldn't stop the music: skip it. Two in a row means
+        // something bigger is wrong; skipping on only adds requests, so pause and say why.
         let mut g = self.inner.lock().unwrap();
         g.errors_in_a_row += 1;
-        if g.errors_in_a_row <= 8 && g.index + 1 < g.queue.len() as i32 {
+        if g.errors_in_a_row <= 2 && g.index + 1 < g.queue.len() as i32 {
             let i = (g.index + 1) as usize;
+            self.engine.report_problem(format!("Skipped “{title}”: {why}"));
+            debuglog::info("skip", "skipping to the next song", track.as_ref(), &[]);
             self.load_at(g, i, true);
         } else {
             // Giving up: show it as paused (not a pause button with nothing playing) and say why.
-            let many = g.errors_in_a_row > 8;
+            let many = g.errors_in_a_row > 2;
             g.play_when_ready = false;
             g.errors_in_a_row = 0;
             drop(g);
+            self.engine.report_problem(if many {
+                format!("Paused after songs failed in a row. Last one, “{title}”: {why}. Press play to try again.")
+            } else {
+                format!("Couldn't play “{title}”: {why}")
+            });
             self.engine.status.set(if many { "YouTube isn't letting songs play right now. Press play to try again in a minute.".into() } else { format!("Couldn't play “{title}”") });
+            debuglog::info("paused", if many { "paused after songs failed in a row" } else { "end of the list" }, track.as_ref(), &[]);
             self.publish();
         }
     }
@@ -520,6 +555,9 @@ impl Player {
     fn watch(self: Arc<Self>) {
         let mut last_publish = Instant::now();
         let mut last_block_check = Instant::now();
+        let mut quiet_since: Option<Instant> = None;
+        // The first lookups wait 5 quiet minutes after start, not at once (see Engine::polite_lookup).
+        let mut lookups_kicked = Instant::now().checked_sub(Duration::from_secs(1800)).unwrap_or_else(Instant::now);
         loop {
             std::thread::sleep(Duration::from_millis(100));
             // Paused by a YouTube block that has ended: try the song again.
@@ -528,7 +566,23 @@ impl Player {
                 let resume = self.inner.lock().unwrap().resume_when_unblocked;
                 if resume && !self.engine.yt.blocked() {
                     log::i("Player", "YouTube block should be over: trying the song again");
+                    debuglog::info("block-guard", "block should be over: trying the song again", None, &[]);
                     self.play();
+                }
+                self.engine.clear_old_problem();
+                // Quiet for 5 minutes: carry on with the mood lookups (they stop again when music plays).
+                let busy = { let g = self.inner.lock().unwrap(); g.play_when_ready || g.crossfade.is_some() };
+                self.engine.music_playing.store(busy, Ordering::Relaxed);
+                if busy {
+                    quiet_since = None;
+                } else if quiet_since.is_none() {
+                    quiet_since = Some(Instant::now());
+                } else if quiet_since.map(|q| q.elapsed() > Duration::from_secs(300)).unwrap_or(false)
+                    && lookups_kicked.elapsed() > Duration::from_secs(1800)
+                {
+                    lookups_kicked = Instant::now();
+                    let e = self.engine.clone();
+                    spawn(move || e.build_genres(false));
                 }
             }
             for d in 0..2 {
@@ -749,9 +803,13 @@ impl Player {
                 }
                 me.engine.group_done.store(true, Ordering::Relaxed);
             } else if !is_online() {
+                // No internet: no similar songs; keep going with the downloaded ones (from the chosen
+                // list only, when there is one).
                 if left <= 2 {
                     if let Some(off) = me.engine.offline.get() {
-                        me.add_to_queue(shuffled(&off.tracks()));
+                        let queued: std::collections::HashSet<String> = me.queue().iter().map(Track::id).collect();
+                        let in_list = active.is_some();
+                        me.add_to_queue(shuffled(&off.tracks().into_iter().filter(|t| !in_list || queued.contains(&t.id())).collect::<Vec<_>>()));
                     }
                 }
                 return;

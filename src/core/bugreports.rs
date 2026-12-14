@@ -63,6 +63,8 @@ pub fn submit(http: &reqwest::blocking::Client, kind: Kind, text: &str, pictures
     }
     if include_log {
         let _ = std::fs::write(report.join("log.txt"), log::tail());
+        // The troubleshooting log: every song, skip, block and YouTube request of today.
+        let _ = std::fs::write(report.join("troubleshooting.txt"), super::debuglog::tail(120_000));
     }
     if endpoint(kind).trim().is_empty() {
         log::w("BugReports", "no destination in this build; kept");
@@ -154,7 +156,7 @@ fn shrink(path: &Path) -> Option<Vec<u8>> {
     Some(out.into_inner())
 }
 
-fn os_description() -> String {
+pub(crate) fn os_description() -> String {
     use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
     let mut buf = [0u16; 128];
     let mut len = (buf.len() * 2) as u32;

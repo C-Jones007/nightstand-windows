@@ -125,7 +125,8 @@ pub fn run(start: String) -> Result<(), slint::PlatformError> {
     night(&ui);
     watch(&ui);
     build_groups(&ui);
-    // Sort the likes into groups (quick from what's saved; new likes are looked up in the background).
+    // Sort the likes into groups, quick from what's saved. New likes are looked up later, slowly,
+    // only while no music plays and never in the first 5 minutes (see Engine::polite_lookup).
     std::thread::spawn(|| engine().build_genres(false));
     // The app opens on the Groups page (when nothing is playing yet).
     if player().now.get().track.is_none() {
@@ -411,6 +412,19 @@ fn watch(ui: &AppWindow) {
                 ui.set_status(s.into());
             }
         });
+    });
+    let weak = ui.as_weak();
+    engine().problem.watch(move |s| {
+        let (w, s) = (weak.clone(), s.clone());
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = w.upgrade() {
+                ui.set_problem(s.into());
+            }
+        });
+    });
+    engine().active_playlist.on_change(|p| {
+        let what = p.as_ref().map(|p| format!("\"{}\" ({})", p.name, p.id)).unwrap_or_else(|| "no list: your liked songs + similar songs".into());
+        crate::core::debuglog::info("list-chosen", &what, None, &[]);
     });
     let weak = ui.as_weak();
     engine().liked.on_change(move |_| {

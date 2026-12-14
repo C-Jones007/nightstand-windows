@@ -1,5 +1,6 @@
 pub mod json;
 pub mod log;
+pub mod debuglog;
 pub mod prefs;
 pub mod store;
 pub mod track;

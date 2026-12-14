@@ -15,6 +15,8 @@ use std::time::Duration;
 enum Act {
     None,
     Play(Vec<Track>, usize),
+    /// An artist's or album's songs: (name, cover, songs, start) played as a list of their own.
+    PlayList(String, Option<String>, Vec<Track>, usize),
     Playlist(Playlist),
     Artist(String),
     Album(String),
@@ -41,6 +43,8 @@ enum View {
 thread_local! {
     static ACTS: RefCell<Vec<Act>> = const { RefCell::new(vec![]) };
     static PAGE_PLAY: RefCell<Vec<Track>> = const { RefCell::new(vec![]) };
+    /// The artist or album the page shows (name, cover), so its play button keeps to its songs.
+    static PAGE_LIST: RefCell<Option<(String, Option<String>)>> = const { RefCell::new(None) };
     static STACK: RefCell<Vec<View>> = const { RefCell::new(vec![]) };
     static SHOWN: RefCell<Shown> = const { RefCell::new(Shown::Empty) };
     static UI: RefCell<Option<Weak<AppWindow>>> = const { RefCell::new(None) };
@@ -77,6 +81,7 @@ pub fn wire(ui: &AppWindow) {
         match act {
             Act::None => {}
             Act::Play(tracks, start) => play(tracks, start),
+            Act::PlayList(name, art, tracks, start) => play_list(name, art, tracks, start),
             Act::Playlist(p) => {
                 std::thread::spawn(move || {
                     let e = engine();
@@ -111,7 +116,10 @@ pub fn wire(ui: &AppWindow) {
     ui.on_search_play_page(|| {
         let t = PAGE_PLAY.with(|p| p.borrow().clone());
         if !t.is_empty() {
-            play(t, 0);
+            match PAGE_LIST.with(|p| p.borrow().clone()) {
+                Some((name, art)) => play_list(name, art, t, 0),
+                None => play(t, 0),
+            }
         }
     });
     set_shown(Shown::Empty);
@@ -160,6 +168,14 @@ fn open_artist(name: String) {
 fn play(tracks: Vec<Track>, start: usize) {
     std::thread::spawn(move || {
         engine().active_playlist.set(None);
+        player().set_queue(tracks, start, true);
+    });
+}
+
+/// An artist's or album's songs: only those, then those again (no similar songs, no favourites).
+fn play_list(name: String, art: Option<String>, tracks: Vec<Track>, start: usize) {
+    std::thread::spawn(move || {
+        engine().choose_songs(&name, art, &tracks);
         player().set_queue(tracks, start, true);
     });
 }
@@ -238,6 +254,7 @@ struct Page {
     rows: Vec<SearchRow>,
     acts: Vec<Act>,
     play: Vec<Track>,
+    list: Option<(String, Option<String>)>,
     title: String,
     info: String,
     art: Image,
@@ -282,7 +299,7 @@ fn render() {
                 p.add(header("Top songs"), Act::None);
                 for (i, t) in a.songs.iter().enumerate() {
                     let (plays, album) = a.song_info.get(i).cloned().unwrap_or_default();
-                    p.add(song_row(&t.title, &t.artist, cover(t.art.as_deref(), redraw()), [&t.artist, &album, &plays]), Act::Play(a.songs.clone(), i));
+                    p.add(song_row(&t.title, &t.artist, cover(t.art.as_deref(), redraw()), [&t.artist, &album, &plays]), Act::PlayList(a.name.clone(), a.art.clone(), a.songs.clone(), i));
                 }
             }
             if !a.albums.is_empty() {
@@ -294,6 +311,7 @@ fn render() {
                     p.add(r, al.browse_id.clone().map(Act::Album).unwrap_or(Act::None));
                 }
             }
+            p.list = Some((a.name.clone(), a.art.clone()));
             p.play = a.songs;
         }
         Shown::Album(al) => {
@@ -303,8 +321,9 @@ fn render() {
             for (i, t) in al.tracks.iter().enumerate() {
                 let mut r = song_row(&t.title, &t.artist, Image::default(), [&t.artist, &al.title, ""]);
                 r.lead = (i + 1).to_string().into();
-                p.add(r, Act::Play(al.tracks.clone(), i));
+                p.add(r, Act::PlayList(al.title.clone(), al.art.clone(), al.tracks.clone(), i));
             }
+            p.list = Some((al.title.clone(), al.art.clone()));
             p.play = al.tracks;
         }
     }
@@ -321,6 +340,7 @@ fn render() {
     ui.set_search_rows(ModelRc::new(VecModel::from(p.rows)));
     ACTS.with(|a| *a.borrow_mut() = p.acts);
     PAGE_PLAY.with(|x| *x.borrow_mut() = p.play);
+    PAGE_LIST.with(|x| *x.borrow_mut() = p.list);
 }
 
 fn results_page(p: &mut Page, q: &str, songs: &[Track], lists: &[Playlist], results: &[SearchResult], online: bool, searching: bool) {

@@ -3,6 +3,18 @@
 All changes to Nightstand Player for Windows, newest first. Downloads are on the
 [releases page](https://github.com/C-Jones007/nightstand-windows/releases).
 
+## 2026-12-14 14:55 (1.3.1 beta)
+
+- Fixed: moods, artists and albums now play only their own songs.
+- Fixed: songs no longer skip one after another; it pauses instead.
+- Fixed: when YouTube blocks, only downloads from your chosen list play.
+- Improved: the app asks YouTube far less, avoiding "not a bot" checks.
+- Improved: moods are worked out slowly, never right after starting.
+- Improved: your sign-in now always looks like the same browser.
+- New (beta): a red note under the song says why it failed.
+- New (beta): a daily troubleshooting log is kept on this PC.
+- New (beta): bug reports now include the troubleshooting log.
+
 ## 2026-12-09 (1.3.1 beta: 1.2.7 player with the tested new features)
 
 - New: built on 1.2.7's player, with the features that passed testing added back: moods, the "not a bot" fix, the block guard and the web player.
