@@ -685,7 +685,12 @@ impl Engine {
                 return Some(s.clone());
             }
         }
-        let s = self.yt.get_audio_stream(&vid)?;
+        // Signed out refused (YouTube's bot check): BETA, the signed-in fast way (see fastdl.rs).
+        let s = match self.yt.get_audio_stream(&vid) {
+            Some(s) => s,
+            None if self.yt.signed_in() => super::fastdl::stream(&vid)?,
+            None => return None,
+        };
         self.streams.lock().unwrap().insert(vid, (s.clone(), Instant::now()));
         self.gains.lock().unwrap().insert(id.into(), s.gain_db);
         Some(s)

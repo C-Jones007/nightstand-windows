@@ -20,6 +20,9 @@ const ALARM_FADES: [i32; 4] = [10, 30, 60, 120];
 const NIGHT_FADES: [i32; 4] = [0, 15, 30, 60];
 
 /// Redraws the page soon (safe from any thread).
+/// The last "Check downloads now" result, and whether a check is running.
+static CHECK: std::sync::Mutex<(String, bool)> = std::sync::Mutex::new((String::new(), false));
+
 pub fn refresh_later() {
     let _ = slint::invoke_from_event_loop(|| {
         if let Some(ui) = UI.get().and_then(|w| w.0.upgrade()) {
@@ -92,6 +95,12 @@ pub fn refresh(ui: &AppWindow) {
     st.set_windows_widgets_on(super::taskbar::windows_widgets_on());
     let on = e.prefs.offline_enabled();
     st.set_offline_on(on);
+    st.set_downloads_health(crate::core::fastdl::summary().into());
+    {
+        let c = CHECK.lock().unwrap();
+        st.set_downloads_check(c.0.clone().into());
+        st.set_downloads_checking(c.1);
+    }
     let o = crate::core::offline::offline().state.get();
     st.set_offline_text(if !on {
         "Off. Nothing is stored on this computer.".to_string()
@@ -285,6 +294,17 @@ pub fn wire(ui: &AppWindow) {
         let d = crate::core::offline::offline().dir();
         let _ = std::fs::create_dir_all(&d);
         let _ = std::process::Command::new("explorer").arg(d).spawn();
+    });
+    st.on_check_downloads(|| {
+        if std::mem::replace(&mut CHECK.lock().unwrap().1, true) {
+            return;
+        }
+        refresh_later();
+        std::thread::spawn(|| {
+            let r = crate::core::fastdl::check_now();
+            *CHECK.lock().unwrap() = (r, false);
+            refresh_later();
+        });
     });
     st.on_offline_copy_to(|| {
         let start = crate::core::offline::offline().dir();

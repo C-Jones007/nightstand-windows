@@ -46,6 +46,42 @@ fn main() -> Result<(), slint::PlatformError> {
         e.yt.probe(args.get(1).map(String::as_str).unwrap_or("QMUJ3934iWI"));
         return Ok(());
     }
+    // BETA test of signed-in downloads: `--dltest [video]` (fast way) or `--rectest [video]`
+    // (background recording + making the song file). Results in %TEMP%\nightstand-dltest.txt.
+    if matches!(args.first().map(String::as_str), Some("--dltest") | Some("--rectest")) {
+        let rec = args[0] == "--rectest";
+        let vid = args.get(1).cloned().unwrap_or_else(|| "fW3f7nK3sO8".into());
+        let out = std::env::temp_dir().join("nightstand-dltest.txt");
+        let mut lines = vec![];
+        let t0 = std::time::Instant::now();
+        if !rec {
+            lines.push(format!("check: {}", core::fastdl::check_now()));
+            match core::fastdl::stream(&vid) {
+                Some(s) => {
+                    let r = core::engine::engine().http.get(&s.url).header("User-Agent", &s.user_agent).header("Range", format!("bytes=0-{}", s.content_length.max(1) - 1)).send();
+                    let n = r.ok().and_then(|r| r.bytes().ok()).map(|b| b.len()).unwrap_or(0);
+                    lines.push(format!("fast: {} of {} bytes ({}) in {} ms", n, s.content_length, s.mime, t0.elapsed().as_millis()));
+                }
+                None => lines.push(format!("fast: failed: {}", core::fastdl::summary())),
+            }
+        } else {
+            match audio::web::record(&vid, &|| false) {
+                Ok((pcm, rate)) => {
+                    let wav = std::env::temp_dir().join("nightstand-rectest.wav");
+                    let m4a = wav.with_extension("m4a");
+                    let _ = core::fastdl::write_wav(&wav, &pcm, rate);
+                    let made = core::fastdl::wav_to_m4a(&wav, &m4a);
+                    lines.push(format!("recorded {} s at {} Hz in {} s; m4a: {:?} {} KB", pcm.len() / (rate as usize * 4), rate, t0.elapsed().as_secs(), made, std::fs::metadata(&m4a).map(|m| m.len() / 1024).unwrap_or(0)));
+                    let _ = std::fs::remove_file(&wav);
+                    let _ = std::fs::remove_file(&m4a);
+                }
+                Err(e) => lines.push(format!("record failed: {e}")),
+            }
+        }
+        lines.push(format!("health: {}", core::fastdl::summary()));
+        let _ = std::fs::write(&out, lines.join("\n"));
+        return Ok(());
+    }
     if args.first().map(String::as_str) == Some("--playtest") {
         play_test();
         return Ok(());

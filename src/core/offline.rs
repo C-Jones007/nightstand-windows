@@ -116,6 +116,13 @@ pub struct OfflineStore {
 
 static STORE: OnceLock<Arc<OfflineStore>> = OnceLock::new();
 
+/// How one download went. Wait: background recording waits until the music stops.
+enum Got {
+    Ok,
+    Fail,
+    Wait,
+}
+
 pub fn offline() -> &'static Arc<OfflineStore> {
     STORE.get_or_init(|| Arc::new(OfflineStore::new()))
 }
@@ -249,6 +256,7 @@ impl OfflineStore {
         let (target, _) = limits();
         let plan = self.inner.lock().unwrap().plan.clone();
         let mut failed = 0;
+        let mut waiting = false;
         for id in plan {
             if !e.prefs.offline_enabled() || self.liked_ms() >= target || !is_online() || failed >= 20 || self.again.load(Ordering::SeqCst) {
                 break;
@@ -258,8 +266,13 @@ impl OfflineStore {
             }
             let Some(t) = e.track_of(Some(&id)) else { continue };
             self.publish(true, &format!("Downloading “{}”…", t.title));
-            if !self.download_one(e, &t, false) {
-                failed += 1;
+            match self.download_one(e, &t, false) {
+                Got::Ok => {}
+                Got::Fail => failed += 1,
+                Got::Wait => {
+                    waiting = true;
+                    break;
+                }
             }
         }
 
@@ -270,12 +283,14 @@ impl OfflineStore {
             if !seen.insert(id.clone()) || self.inner.lock().unwrap().items.contains_key(&id) {
                 continue;
             }
-            if !e.prefs.offline_enabled() || !is_online() || failed >= 20 || self.again.load(Ordering::SeqCst) {
+            if waiting || !e.prefs.offline_enabled() || !is_online() || failed >= 20 || self.again.load(Ordering::SeqCst) {
                 break;
             }
             self.publish(true, &format!("Downloading “{}” (playlist)…", t.title));
-            if !self.download_one(e, &t, true) {
-                failed += 1;
+            match self.download_one(e, &t, true) {
+                Got::Ok => {}
+                Got::Fail => failed += 1,
+                Got::Wait => break,
             }
         }
 
@@ -321,20 +336,100 @@ impl OfflineStore {
         self.save();
     }
 
-    fn download_one(&self, e: &Engine, t: &Track, playlist: bool) -> bool {
-        let id = t.id();
-        let Some(s) = e.resolve_online(&id) else { return false };
-        if !playlist && s.duration_ms > 0 && self.liked_ms() + s.duration_ms > limits().1 {
+    /// True when the offline list wants id and doesn't have it yet (for saving it while it plays).
+    pub fn wants(&self, id: &str) -> bool {
+        if !engine().prefs.offline_enabled() {
             return false;
         }
-        let Some(got) = crate::audio::fetch::fetch(e, &id) else { return false };
+        let g = self.inner.lock().unwrap();
+        if g.items.contains_key(id) {
+            return false;
+        }
+        if g.lists.values().any(|l| l.iter().any(|x| x == id)) {
+            return true;
+        }
+        if !g.plan.iter().any(|x| x == id) {
+            return false;
+        }
+        drop(g);
+        self.liked_ms() < limits().1
+    }
+
+    /// Adds a song the app made (saved while playing, or recorded) as a downloaded song.
+    pub fn add_recorded(&self, id: &str, m4a: &std::path::Path, duration_ms: i64, how: &str) -> bool {
+        let Some(t) = engine().track_of(Some(id)) else { return false };
+        if self.inner.lock().unwrap().items.contains_key(id) {
+            return true;
+        }
+        let base: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
+        let file = format!("{base}.m4a");
+        let folder = self.dir();
+        if std::fs::copy(m4a, folder.join(&file)).is_err() {
+            crate::core::debuglog::error("downloads", "couldn't keep the song", Some(&t), &[]);
+            return false;
+        }
+        let mut art = None;
+        if let Some(url) = t.art.as_deref().filter(|u| u.starts_with("http")) {
+            if let Ok(b) = engine().http.get(url).send().and_then(|r| r.bytes()) {
+                let name = format!("{base}.jpg");
+                if std::fs::write(folder.join(&name), &b).is_ok() {
+                    art = Some(name);
+                }
+            }
+        }
+        let mut g = self.inner.lock().unwrap();
+        let playlist = g.lists.values().any(|l| l.iter().any(|x| x == id));
+        g.items.insert(id.to_string(), Item { track: t.clone(), file, art_file: art, duration_ms, gain_db: 0.0, ext: "m4a".into(), playlist });
+        drop(g);
+        self.save();
+        crate::core::debuglog::info("downloads", &format!("kept a song ({how})"), Some(&t), &[]);
+        true
+    }
+
+    /// Signed in and YouTube refuses the fast way too: the hidden page records the song (slow mode).
+    fn record_one(&self, e: &Engine, t: &Track) -> Got {
+        use crate::core::fastdl::{keep_recording, report, Way};
+        let id = t.id();
+        if !e.yt.signed_in() || !crate::audio::web::usable() {
+            return Got::Fail;
+        }
+        let Some(vid) = e.web_video_id(&id) else { return Got::Fail };
+        if crate::audio::player::player().is_playing() {
+            return Got::Wait;
+        }
+        self.publish(true, &format!("Recording “{}” in the background (slow mode)…", t.title));
+        let stop = || !e.prefs.offline_enabled() || self.again.load(Ordering::SeqCst);
+        match crate::audio::web::record(&vid, &stop) {
+            Ok((pcm, rate)) => {
+                if keep_recording(&id, &pcm, rate, "recorded", Way::Record) {
+                    Got::Ok
+                } else {
+                    Got::Fail
+                }
+            }
+            Err(w) if w == "music is playing" => Got::Wait,
+            Err(w) if w == "stopped" => Got::Fail,
+            Err(w) => {
+                report(Way::Record, false, &w);
+                Got::Fail
+            }
+        }
+    }
+
+    fn download_one(&self, e: &Engine, t: &Track, playlist: bool) -> Got {
+        let id = t.id();
+        let Some(s) = e.resolve_online(&id) else { return self.record_one(e, t) };
+        if !playlist && s.duration_ms > 0 && self.liked_ms() + s.duration_ms > limits().1 {
+            return Got::Fail;
+        }
+        let Some(got) = crate::audio::fetch::fetch(e, &id) else { return Got::Fail };
         let base: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
         let file = format!("{base}.{}", got.ext);
         let folder = self.dir();
         let part = folder.join(format!("{file}.part"));
         if std::fs::write(&part, &got.data).is_err() || std::fs::rename(&part, folder.join(&file)).is_err() {
             let _ = std::fs::remove_file(&part);
-            return false;
+            return Got::Fail;
         }
         let mut art = None;
         if let Some(url) = t.art.as_deref().filter(|u| !u.is_empty() && u.starts_with("http")) {
@@ -359,7 +454,7 @@ impl OfflineStore {
         self.inner.lock().unwrap().items.insert(id, Item { track: t.clone(), file, art_file: art, duration_ms: dur, gain_db: s.gain_db, ext: got.ext, playlist });
         self.save();
         log::i("Offline", format!("saved a song ({kb} KB)"));
-        true
+        Got::Ok
     }
 
     /// A new week: last week's liked songs go (playlist songs stay).

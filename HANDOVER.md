@@ -1,6 +1,6 @@
 # Handover: Nightstand Player for Windows
 
-Last updated: 2026-12-14
+Last updated: 2026-12-15
 
 Rust + Slint app. The Android app is in `C-Jones007/nightstand-player` (the folder above this one) and
 has its own `HANDOVER.md`; most logic is kept the same in both (`ytmusic.rs` ↔ `YtMusic.kt`,
@@ -75,6 +75,35 @@ has its own `HANDOVER.md`; most logic is kept the same in both (`ytmusic.rs` ↔
   - Android: nothing yet. Options: a signed-in WebView web player like Windows, or deciphering the
     signed-in WEB_REMIX formats (signature + `n` parameter from YouTube's player JS).
 
+## Signed-in downloads and playing (`core/fastdl.rs`, BETA, 2026-12-15)
+
+Signed-out links are refused (bot check). When signed in, three ways, each reported in plain words:
+
+1. **Fast** (`fastdl::stream`): InnerTube `player` on www.youtube.com, signed in (cookie +
+   SAPISIDHASH, origin www.youtube.com), as TVHTML5 7.x, then 5.x ("downgraded"), then WEB_REMIX;
+   the one that last gave links is tried first. `signatureTimestamp` from YouTube's player JS
+   (`player_ias_tcl`, 8-digit; 5-digit for WEB_REMIX). Links are unscrambled by yt-dlp/ejs's solver
+   (`assets/solver`, built in with `include_str!`, Unlicense + MIT/ISC) run in a blank WebView2
+   page (`web::run_solver`, `Cmd::Solve`). `Engine::resolve_online` falls back to it, so it is
+   used for **playing too**, before the web player. Test 2026-12-15 (Premium cookie): 7.x gave
+   only SABR, 5.x gave itag 774/141; first unscramble 2.3 s, then 0.4 s; 9.9 MB in 6 s.
+2. **Saved while playing** (`web::keep`/`finish_rec`): a web-player song the offline list wants
+   (`OfflineStore::wants`) is kept from its sound; a jump or stop drops it; ≥ length − 6 s heard
+   → WAV → `.m4a` with Windows' MediaTranscoder (AAC "High") → `add_recorded`.
+3. **Background recording** (`web::record`, page 2 = `RECORDER`, opened only when used): plays a
+   queued song in the muted page (ads play silently, not captured), only while no music plays.
+
+Health: `fastdl::report`/`summary` (prefs key `dl_health`), shown in Settings › Offline music with
+"Check downloads now" (`fastdl::check_now`). On an unscramble failure yt-dlp's newest solver is
+fetched from `github.com/yt-dlp/ejs/releases/latest/download/`; on "ask"/"formats" failures the TV
+version/UA is read from yt-dlp's `_base.py` (raw.githubusercontent.com). At most every 12 h,
+public, no account or server of ours. Gotchas found in testing: YouTube Music's page goes on to its
+own next song at the end, so `poll` also ends ours when the page's video changed, and `record`
+ends when it has the song's first-seen length and the sound stops for 5 s (the 4:09 test song gave
+247 s in 253 s, then a 5.8 MB .m4a). On an unscrambler error the blank page is reloaded and the
+solve tried once more (Android once saw the page refuse to run scripts). Test switches: `--dltest [video]`, `--rectest [video]`
+(results in `%TEMP%\nightstand-dltest.txt`). Against YouTube's terms, like any downloader.
+
 ## Gotchas
 
 - When YouTube refuses the audio, songs play through YouTube Music's own web player (`audio/web.rs`,
@@ -83,6 +112,8 @@ has its own `HANDOVER.md`; most logic is kept the same in both (`ytmusic.rs` ↔
 
 ## Open tasks / known issues
 
+- Signed-in downloads: test with a FREE account (WEB_REMIX likely needs a PO token for those).
+- Check whether accounts share one library on Windows (they did on the phone before 1.3.1).
 - Watch the logs from beta testers: do bot checks still come, and after how many requests an hour?
 - Moods now fill in over days on a new install (300 lookups a day).
 - The wild-to-calm scoring page (2026-12-06) waits for the owner's notes; not built into the apps.

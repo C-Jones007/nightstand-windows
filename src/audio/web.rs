@@ -61,6 +61,18 @@ pub struct WebState {
 enum Cmd {
     Load(usize, String, u64),
     Stop(usize),
+    /// Runs the unscrambler script in the blank solver page; the answer goes back on the channel.
+    Solve(String, mpsc::Sender<Result<String, String>>),
+    /// Reloads the solver's blank page (after it refused to run scripts).
+    ResetSolver,
+}
+
+/// Save while playing: a song being kept as it plays (it started from the beginning).
+struct Rec {
+    track_id: String,
+    epoch: u64,
+    rate: u32,
+    pcm: Vec<u8>,
 }
 
 struct Want {
@@ -74,7 +86,9 @@ struct Want {
     slow_logged: bool,
 }
 
-const N: usize = 2;
+/// Players 0 and 1 are the two decks; 2 is the silent background recorder.
+const N: usize = 3;
+const RECORDER: usize = 2;
 
 static TX: OnceLock<Mutex<mpsc::Sender<Cmd>>> = OnceLock::new();
 static STATE: [Mutex<Option<WebState>>; N] = [const { Mutex::new(None) }; N];
@@ -83,14 +97,16 @@ static LIVE: OnceLock<[Arc<Live>; N]> = OnceLock::new();
 static EPOCH: AtomicU64 = AtomicU64::new(1);
 /// The browser couldn't be started on this PC: don't try again this run.
 static BROKEN: AtomicBool = AtomicBool::new(false);
+static REC: [Mutex<Option<Rec>>; 2] = [const { Mutex::new(None) }; 2];
 
 thread_local! {
     static WEB: RefCell<Vec<ICoreWebView2>> = const { RefCell::new(Vec::new()) };
     static RX: RefCell<Option<mpsc::Receiver<Cmd>>> = const { RefCell::new(None) };
+    static SOLVER: RefCell<Option<ICoreWebView2>> = const { RefCell::new(None) };
 }
 
 fn live(i: usize) -> Arc<Live> {
-    LIVE.get_or_init(|| [Arc::new(Live::new()), Arc::new(Live::new())])[i].clone()
+    LIVE.get_or_init(|| [Arc::new(Live::new()), Arc::new(Live::new()), Arc::new(Live::new())])[i].clone()
 }
 
 /// True when a song can be tried here: signed in to YouTube Music, and WebView2 works.
@@ -130,6 +146,7 @@ pub fn set_play(i: usize, play: bool) {
 
 /// Jumps to ms: the sound from before the jump is thrown away.
 pub fn seek(i: usize, ms: i64) {
+    drop_rec(i, "jumped in the song");
     let epoch = EPOCH.fetch_add(1, Ordering::Relaxed);
     if let Some(w) = WANT[i].lock().unwrap().as_mut() {
         w.seek_ms = Some(ms.max(0));
@@ -141,8 +158,113 @@ pub fn seek(i: usize, ms: i64) {
     l.ended.store(false, Ordering::Relaxed);
 }
 
+/// Save while playing: keeps deck i's song as it plays from the start (call right after load).
+pub fn keep(i: usize, track_id: &str) {
+    if i < 2 {
+        *REC[i].lock().unwrap() = Some(Rec { track_id: track_id.into(), epoch: live(i).epoch.load(Ordering::Relaxed), rate: 0, pcm: Vec::new() });
+    }
+}
+
+fn drop_rec(i: usize, why: &str) {
+    if i < 2 {
+        if let Some(r) = REC[i].lock().unwrap().take() {
+            crate::core::debuglog::info("downloads", &format!("not saving it while playing: {why}"), engine().track_of(Some(&r.track_id)).as_ref(), &[]);
+        }
+    }
+}
+
+/// The song in deck i ended in the page: keep it when all of it was heard.
+fn finish_rec(i: usize, duration_ms: i64) {
+    if i >= 2 {
+        return;
+    }
+    let Some(r) = REC[i].lock().unwrap().take() else { return };
+    let heard_ms = r.pcm.len() as i64 * 1000 / (r.rate as i64 * 4).max(1);
+    if r.rate == 0 || duration_ms < 5000 || heard_ms < duration_ms - 6000 {
+        crate::core::debuglog::info("downloads", "not saving it while playing: only part was heard", engine().track_of(Some(&r.track_id)).as_ref(), &[("heard_s", (heard_ms / 1000).to_string()), ("length_s", (duration_ms / 1000).to_string())]);
+        return;
+    }
+    std::thread::spawn(move || {
+        crate::core::fastdl::keep_recording(&r.track_id, &r.pcm, r.rate, "played", crate::core::fastdl::Way::Playing);
+    });
+}
+
+/// Runs code in the blank solver page and gives back its answer (a string). Blocks up to timeout.
+pub fn run_solver(code: String, timeout: Duration) -> Result<String, String> {
+    if BROKEN.load(Ordering::Relaxed) || !loader_path().exists() {
+        return Err("the computer's web browser part (WebView2) isn't working".into());
+    }
+    let (tx, rx) = mpsc::channel();
+    send(Cmd::Solve(code, tx));
+    rx.recv_timeout(timeout).map_err(|_| "the unscrambler took too long".to_string())?
+}
+
+/// Gives the unscrambler a fresh blank page.
+pub fn reset_solver() {
+    send(Cmd::ResetSolver);
+}
+
+/// Background recording: plays video_id silently in the recorder page and returns its sound
+/// (16-bit stereo) and rate. Blocks for about the song's length. Ads play silently and are left out.
+pub fn record(vid: &str, stopped: &dyn Fn() -> bool) -> Result<(Vec<u8>, u32), String> {
+    let playing = || crate::audio::player::player().is_playing();
+    if playing() {
+        return Err("music is playing".into());
+    }
+    let l = load(RECORDER, vid, true);
+    let t0 = Instant::now();
+    let mut pcm: Vec<u8> = Vec::new();
+    let mut quiet = Instant::now();
+    // The song's own length, as first seen (the page may go on to another song at the end).
+    let mut song_ms = 0i64;
+    let res = loop {
+        if stopped() {
+            break Err("stopped".to_string());
+        }
+        if playing() {
+            break Err("music is playing".to_string());
+        }
+        let st = state(RECORDER);
+        if st.started && song_ms == 0 && st.duration_ms > 0 {
+            song_ms = st.duration_ms;
+        }
+        let rate_now = l.rate.load(Ordering::Relaxed).max(1) as i64;
+        let have_ms = pcm.len() as i64 * 1000 / (rate_now * 4);
+        if t0.elapsed().as_secs() % 30 == 0 && t0.elapsed().as_millis() % 30_000 < 200 {
+            log::i("WebPlayer", format!("recorder: at {} of {} ms, started {}, rate {}, kept {} KB, waiting {} frames", st.position_ms, st.duration_ms, st.started, l.rate.load(Ordering::Relaxed), pcm.len() / 1024, l.buf.lock().unwrap().len()));
+        }
+        if let Some(f) = st.failed {
+            break Err(format!("the YouTube Music page couldn't play it: {f}"));
+        }
+        let got: Vec<[f32; 2]> = l.buf.lock().unwrap().drain(..).collect();
+        if !got.is_empty() {
+            quiet = Instant::now();
+            for [a, b] in got {
+                pcm.extend_from_slice(&((a * 32767.0) as i16).to_le_bytes());
+                pcm.extend_from_slice(&((b * 32767.0) as i16).to_le_bytes());
+            }
+        } else if l.ended.load(Ordering::Relaxed) || (song_ms > 0 && have_ms >= song_ms - 6000 && quiet.elapsed() > Duration::from_secs(5)) {
+            let rate = l.rate.load(Ordering::Relaxed).max(1);
+            let have = have_ms;
+            if have < song_ms - 6000 {
+                break Err(format!("the recording came out short ({} of {} s)", have / 1000, song_ms / 1000));
+            }
+            crate::core::debuglog::info("downloads", "recorded in the background", None, &[("video", vid.into()), ("seconds", (have / 1000).to_string()), ("took_s", t0.elapsed().as_secs().to_string())]);
+            break Ok((std::mem::take(&mut pcm), rate));
+        } else if !st.started && t0.elapsed() > Duration::from_secs(180) {
+            break Err("the YouTube Music page didn't start the song".to_string());
+        } else if st.started && quiet.elapsed() > Duration::from_secs(45) {
+            break Err("no sound came from the YouTube Music page for 45 s".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    stop(RECORDER);
+    res
+}
+
 /// Stops the song (the page stays open: the next song starts faster from it).
 pub fn stop(i: usize) {
+    drop_rec(i, "the song was stopped or changed");
     if WANT[i].lock().unwrap().take().is_some() {
         *STATE[i].lock().unwrap() = None;
         let l = live(i);
@@ -299,6 +421,27 @@ fn tick() {
                     let _ = web.ExecuteScript(&HSTRING::from(fast), &handler);
                 }
             }
+            Cmd::Solve(code, reply) => {
+                let Some(page) = SOLVER.with(|s| s.borrow().clone()) else {
+                    let _ = reply.send(Err("the unscrambler page isn't ready".into()));
+                    continue;
+                };
+                let h = ExecuteScriptCompletedHandler::create(Box::new(move |hr, json| {
+                    let r = if hr.is_err() { Err("the unscrambler page failed".to_string()) } else { serde_json::from_str::<String>(&json).map_err(|_| "the unscrambler gave no answer".to_string()) };
+                    let _ = reply.send(r);
+                    Ok(())
+                }));
+                unsafe {
+                    let _ = page.ExecuteScript(&HSTRING::from(code), &h);
+                }
+            }
+            Cmd::ResetSolver => {
+                if let Some(page) = SOLVER.with(|s| s.borrow().clone()) {
+                    unsafe {
+                        let _ = page.Navigate(w!("about:blank"));
+                    }
+                }
+            }
             Cmd::Stop(i) => {
                 let Some(web) = web(i) else { continue };
                 let h = ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(())));
@@ -348,6 +491,13 @@ fn poll(i: usize) {
         // An answer from the song before (the page is still switching): not ours.
         let page_vid = v["page"].as_str().unwrap_or("").rsplit("v=").next().unwrap_or("").to_string();
         if page_vid != want.id {
+            // YouTube Music went on to its own next song: ours has ended.
+            if ended {
+                let (started, dur) = STATE[i].lock().unwrap().as_ref().map(|s| (s.started, s.duration_ms)).unwrap_or((false, 0));
+                if started && !live(i).ended.swap(true, Ordering::Relaxed) {
+                    finish_rec(i, dur);
+                }
+            }
             return Ok(());
         }
         let mut sg = STATE[i].lock().unwrap();
@@ -364,8 +514,8 @@ fn poll(i: usize) {
                 s.started = true;
             }
         }
-        if ended && s.started {
-            live(i).ended.store(true, Ordering::Relaxed);
+        if ended && s.started && !live(i).ended.swap(true, Ordering::Relaxed) {
+            finish_rec(i, s.duration_ms);
         }
         if !cap_err.is_empty() {
             log::w("WebPlayer", format!("player {i}: couldn't take the sound: {cap_err}"));
@@ -389,6 +539,9 @@ fn poll(i: usize) {
 
 /// A piece of sound from page i: "a|epoch|rate|base64 of 16-bit stereo".
 fn on_sound(i: usize, msg: &str) {
+    if i >= N {
+        return;
+    }
     let mut it = msg.splitn(4, '|');
     if it.next() != Some("a") {
         return;
@@ -401,14 +554,26 @@ fn on_sound(i: usize, msg: &str) {
     }
     let Ok(bytes) = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, it.next().unwrap_or("")) else { return };
     l.rate.store(rate, Ordering::Relaxed);
+    if i < 2 {
+        let mut g = REC[i].lock().unwrap();
+        if let Some(r) = g.as_mut() {
+            if r.epoch == epoch {
+                r.rate = rate;
+                r.pcm.extend_from_slice(&bytes);
+            } else {
+                *g = None;
+            }
+        }
+    }
     let mut b = l.buf.lock().unwrap();
     for f in bytes.chunks_exact(4) {
         let left = i16::from_le_bytes([f[0], f[1]]) as f32 / 32768.0;
         let right = i16::from_le_bytes([f[2], f[3]]) as f32 / 32768.0;
         b.push_back([left, right]);
     }
-    // Never more than 3 s waiting (the page runs ahead while paused for a moment).
-    let max = rate as usize * 3;
+    // Never more than 3 s waiting (the page runs ahead while paused for a moment). The recorder
+    // is emptied by its own loop: it may hold more.
+    let max = rate as usize * if i == RECORDER { 60 } else { 3 };
     while b.len() > max {
         b.pop_front();
     }
@@ -533,7 +698,16 @@ unsafe fn run() -> windows::core::Result<()> {
     // test copy would share it, and only one can use it at a time: then the second folder.
     let pages = |folder: &str| -> windows::core::Result<Vec<(ICoreWebView2Controller, ICoreWebView2)>> {
         let env = unsafe { make_env(create_env, folder) }?;
-        (0..N).map(|i| unsafe { make_page(&env, hwnd, i) }).collect()
+        let pages: windows::core::Result<Vec<_>> = (0..N).map(|i| unsafe { make_page(&env, hwnd, i) }).collect();
+        // A blank page for the unscrambler (no sign-in, no YouTube page).
+        if let Ok((c, w)) = unsafe { make_page(&env, hwnd, usize::MAX) } {
+            unsafe {
+                let _ = w.Navigate(w!("about:blank"));
+            }
+            SOLVER.with(|s| *s.borrow_mut() = Some(w));
+            std::mem::forget(c);
+        }
+        pages
     };
     let made = match pages("webplayer") {
         Ok(p) => p,
@@ -543,11 +717,14 @@ unsafe fn run() -> windows::core::Result<()> {
         }
     };
     let mut controllers = vec![];
-    for (c, w) in made {
+    for (n, (c, w)) in made.into_iter().enumerate() {
         // Open YouTube Music now: songs then start from the open page, in about a second.
+        // (The recorder page opens a song only when one is recorded.)
         give_sign_in(&w);
-        unsafe {
-            let _ = w.Navigate(w!("https://music.youtube.com/"));
+        if n != RECORDER {
+            unsafe {
+                let _ = w.Navigate(w!("https://music.youtube.com/"));
+            }
         }
         controllers.push(c);
         WEB.with(|v| v.borrow_mut().push(w));

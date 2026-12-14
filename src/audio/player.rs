@@ -252,6 +252,10 @@ impl Player {
                     g.decks[deck].loading = true;
                     g.decks[deck].web = true;
                     g.decks[deck].live = Some(web::load(deck, &vid, play));
+                    // Save while playing (BETA): a wanted song heard to the end becomes a download.
+                    if crate::core::offline::offline().wants(&id) {
+                        web::keep(deck, &id);
+                    }
                     drop(g);
                     log::i("Player", format!("{title}: {why}; playing it through YouTube Music's web player"));
                     debuglog::info("web-player", &format!("{why}; playing it through YouTube Music's web player"), me.engine.track_of(Some(&id)).as_ref(), &[]);

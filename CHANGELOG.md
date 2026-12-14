@@ -3,6 +3,16 @@
 All changes to Nightstand Player for Windows, newest first. Downloads are on the
 [releases page](https://github.com/C-Jones007/nightstand-windows/releases).
 
+## 2026-12-15 01:10 (1.3.1 beta)
+
+- New (beta): downloads work again while signed in to YouTube Music.
+- Improved (beta): songs play directly again instead of through the web page.
+- New (beta): songs you play to the end are kept as downloads.
+- New (beta): when needed, songs are recorded quietly in the background.
+- New (beta): Settings says plainly whether downloads work, and why not.
+- New (beta): a "Check downloads now" button tests downloads at once.
+- Improved (beta): fixes from YouTube changes are picked up automatically.
+
 ## 2026-12-14 14:55 (1.3.1 beta)
 
 - Fixed: moods, artists and albums now play only their own songs.
