@@ -56,8 +56,24 @@ has its own `HANDOVER.md`; most logic is kept the same in both (`ytmusic.rs` ↔
 ## Seen in testing (2026-12-14)
 
 - This PC's connection got the bot check on the very first song after start (4 requests in). The new
-  code blocked for 2 minutes at once and played through the web player, with no skipping. So the
-  connection was already flagged, probably from the earlier heavy lookups and test scripts.
+  code blocked for 2 minutes at once and played through the web player, with no skipping.
+- A signed-out phone on the same Wi-Fi, with a brand-new visitor id, got the bot check on its first
+  request too: YouTube has flagged the internet connection itself, not a device or a request count.
+- The Edge version in `web_ua()` is anchored to Chrome 158 on 2026-12-14 (read from the phone's real
+  Chrome) and counts one version per 30 days, so it never runs ahead of real releases.
+
+
+## Root cause found (2026-12-14, 15:20)
+
+- `--ytprobe BSTsnWoslP4` from the PC, and the phone on **mobile data** (a different connection):
+  every signed-out player request (WEB_REMIX, TVHTML5, WEB, ANDROID_VR, IOS, VISIONOS) answers
+  `LOGIN_REQUIRED "Sign in to confirm you're not a bot"`. Signed in, WEB_REMIX/TVHTML5/WEB answer OK,
+  but WEB_REMIX's audio is ciphered (`signatureCipher`) and TVHTML5/WEB give no direct audio URLs.
+- So the bot check is YouTube refusing **signed-out** audio requests, not a reaction to the app's
+  request count. Fewer requests still help, but songs only play again through a signed-in path:
+  - Windows: the signed-in YouTube Music web player fallback (`audio/web.rs`) already does this.
+  - Android: nothing yet. Options: a signed-in WebView web player like Windows, or deciphering the
+    signed-in WEB_REMIX formats (signature + `n` parameter from YouTube's player JS).
 
 ## Gotchas
 

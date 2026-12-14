@@ -519,7 +519,7 @@ impl Player {
             g.resume_when_unblocked = true;
             drop(g);
             let mins = self.engine.yt.blocked_minutes().max(1);
-            self.engine.report_problem(format!("Paused: {why}. Trying again by itself in {mins} min, or press play."));
+            self.engine.report_problem(format!("Paused: YouTube is blocking songs on this internet connection (bot check). Trying again by itself in {mins} min, or press play."));
             self.engine.status.set(format!("YouTube is blocking songs on this internet connection right now. Trying again by itself in {mins} min, or press play."));
             debuglog::info("block-guard", &format!("paused, trying again in {mins} min"), None, &[]);
             self.publish();

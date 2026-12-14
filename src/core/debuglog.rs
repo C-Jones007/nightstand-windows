@@ -142,12 +142,12 @@ fn device_details() -> String {
 /// never seen from different browsers at once (one of the things that makes YouTube suspect a bot).
 pub fn web_ua() -> &'static str {
     static UA: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-        // Chrome / Edge 143 came out on 2025-12-02; a new major version about every 4–5 weeks
-        // since (holiday gaps included). Counting one per 31 days keeps it a version or two behind
-        // the newest, which is normal; a version that isn't out yet would look odd.
-        let base = chrono::NaiveDate::from_ymd_opt(2025, 12, 2).unwrap();
+        // Chrome / Edge 158 is current on 2026-12-14 (checked against a phone's Chrome); a new
+        // major version about every 4 weeks (a little longer over holidays). A version that isn't out
+        // yet would look odd, so this counts one per 30 days: it drifts a little behind, never ahead.
+        let base = chrono::NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
         let days = (chrono::Local::now().date_naive() - base).num_days().max(0);
-        let v = 143 + days / 31;
+        let v = 158 + days / 30;
         format!("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{v}.0.0.0 Safari/537.36 Edg/{v}.0.0.0")
     });
     UA.as_str()
