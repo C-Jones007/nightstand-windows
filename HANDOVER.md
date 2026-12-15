@@ -97,11 +97,13 @@ Health: `fastdl::report`/`summary` (prefs key `dl_health`), shown in Settings â€
 "Check downloads now" (`fastdl::check_now`). On an unscramble failure yt-dlp's newest solver is
 fetched from `github.com/yt-dlp/ejs/releases/latest/download/`; on "ask"/"formats" failures the TV
 version/UA is read from yt-dlp's `_base.py` (raw.githubusercontent.com). At most every 12 h,
-public, no account or server of ours. Gotchas found in testing: YouTube Music's page goes on to its
+public, no account or server of ours. Saving while playing tested 02:00 (`--keeptest`): 247 s kept,
+5.8 MB; the page's player briefly holds YouTube Music's next song with its length while still
+looking like ours, so `poll` keeps the length from the first time it is seen. Gotchas found in testing: YouTube Music's page goes on to its
 own next song at the end, so `poll` also ends ours when the page's video changed, and `record`
 ends when it has the song's first-seen length and the sound stops for 5 s (the 4:09 test song gave
 247 s in 253 s, then a 5.8 MB .m4a). On an unscrambler error the blank page is reloaded and the
-solve tried once more (Android once saw the page refuse to run scripts). Test switches: `--dltest [video]`, `--rectest [video]`
+solve tried once more (Android once saw the page refuse to run scripts). Test switches: `--dltest [video]`, `--rectest [video]`, `--keeptest [video]` (makes the file, adds nothing)
 (results in `%TEMP%\nightstand-dltest.txt`). Against YouTube's terms, like any downloader.
 
 ## Gotchas

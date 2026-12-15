@@ -82,6 +82,23 @@ fn main() -> Result<(), slint::PlatformError> {
         let _ = std::fs::write(&out, lines.join("\n"));
         return Ok(());
     }
+    // BETA test of saving while playing: `--keeptest [video]` plays it in page 0 and keeps it at the end.
+    if args.first().map(String::as_str) == Some("--keeptest") {
+        let vid = args.get(1).cloned().unwrap_or_else(|| "6RRPIBUFKD8".into());
+        let out = std::env::temp_dir().join("nightstand-dltest.txt");
+        let _ = std::fs::remove_file(&out);
+        core::fastdl::TEST_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
+        audio::web::load(0, &vid, true);
+        audio::web::keep(0, "__test__");
+        let t0 = std::time::Instant::now();
+        while !out.exists() && t0.elapsed().as_secs() < 480 {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+        if !out.exists() {
+            let _ = std::fs::write(&out, "nothing kept (read the downloads lines in the log)");
+        }
+        return Ok(());
+    }
     if args.first().map(String::as_str) == Some("--playtest") {
         play_test();
         return Ok(());

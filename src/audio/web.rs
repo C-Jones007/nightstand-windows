@@ -507,7 +507,9 @@ fn poll(i: usize) {
         }
         if !ad && t >= 0.0 {
             s.position_ms = (t * 1000.0) as i64;
-            if d > 0.0 {
+            // Kept once playing: at the end the page's player already holds YouTube Music's own
+            // next song for a moment, with its length, before the address changes.
+            if d > 0.0 && (!s.started || s.duration_ms == 0) {
                 s.duration_ms = (d * 1000.0) as i64;
             }
             if t > 0.2 && !paused {

@@ -12,6 +12,7 @@ All changes to Nightstand Player for Windows, newest first. Downloads are on the
 - New (beta): Settings says plainly whether downloads work, and why not.
 - New (beta): a "Check downloads now" button tests downloads at once.
 - Improved (beta): fixes from YouTube changes are picked up automatically.
+- Fixed (beta): songs played to the end are now kept reliably.
 
 ## 2026-12-14 14:55 (1.3.1 beta)
 

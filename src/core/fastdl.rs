@@ -589,8 +589,21 @@ pub fn wav_to_m4a(wav: &Path, out: &Path) -> Result<(), String> {
 }
 
 /// Keeps recorded sound (16-bit stereo at rate) as a downloaded song. Blocks.
+/// Test switch `--keeptest`: songs are made but not added to the downloads.
+pub static TEST_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn keep_recording(track_id: &str, pcm: &[u8], rate: u32, how: &str, way: Way) -> bool {
     let tmp = std::env::temp_dir();
+    if TEST_ONLY.load(std::sync::atomic::Ordering::Relaxed) {
+        let wav = tmp.join("nightstand-keeptest.wav");
+        let m4a = wav.with_extension("m4a");
+        let made = write_wav(&wav, pcm, rate).map_err(|e| e.to_string()).and_then(|_| wav_to_m4a(&wav, &m4a));
+        let kb = std::fs::metadata(&m4a).map(|m| m.len() / 1024).unwrap_or(0);
+        let _ = std::fs::write(tmp.join("nightstand-dltest.txt"), format!("kept {track_id} ({how}): {} s, m4a {:?} {} KB", pcm.len() / (rate.max(1) as usize * 4), made, kb));
+        let _ = std::fs::remove_file(&wav);
+        let _ = std::fs::remove_file(&m4a);
+        return made.is_ok();
+    }
     let wav = tmp.join(format!("nightstand-{how}-{}.wav", fastrand::u32(..)));
     let m4a = wav.with_extension("m4a");
     let res = write_wav(&wav, pcm, rate).map_err(|e| format!("the computer couldn't write it ({e})")).and_then(|_| wav_to_m4a(&wav, &m4a));
