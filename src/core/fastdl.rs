@@ -324,6 +324,8 @@ fn player() -> Result<(String, String, i64), (&'static str, String)> {
     }
     let api = get_text("https://www.youtube.com/iframe_api").ok_or(("player", "YouTube couldn't be reached".to_string()))?;
     let id = regex::Regex::new(r"player\\?/([a-zA-Z0-9_-]{8})\\?/").unwrap().captures(&api).map(|c| c[1].to_string()).ok_or(("player", "YouTube changed its pages (no player code found)".to_string()))?;
+    // Test only: try a given player version (YouTube hands out new ones to some accounts first).
+    let id = std::env::var("NS_PLAYER_ID").ok().filter(|v| v.len() == 8).unwrap_or(id);
     let text = get_text(&format!("https://www.youtube.com/s/player/{id}/player_ias_tcl.vflset/en_US/base.js"))
         .or_else(|| get_text(&format!("https://www.youtube.com/s/player/{id}/player_ias.vflset/en_US/base.js")))
         .ok_or(("player", "YouTube's player code couldn't be downloaded".to_string()))?;
@@ -419,9 +421,9 @@ fn stream_once(vid: &str) -> Result<AudioStream, (&'static str, String)> {
     let cookie = engine().prefs.youtube_cookie().ok_or(("sign-in", "you're not signed in to YouTube Music (Settings)".to_string()))?;
     let sid = sapisid(&cookie).ok_or(("sign-in", "the saved sign-in is incomplete; please sign in again".to_string()))?;
     let (pid, ptext, sts) = player()?;
-    let mut found: Option<(Value, Vec<Value>, Tv)> = None;
     let mut refusal = String::new();
     let mut streaming_only = false;
+    let mut last = String::new();
     for t in tvs() {
         let v = ask(vid, &t, &cookie, &sid, sts)?;
         let ps = &v["playabilityStatus"];
@@ -435,9 +437,18 @@ fn stream_once(vid: &str) -> Result<AudioStream, (&'static str, String)> {
                 .collect();
             list.sort_by_key(|f| -(f["averageBitrate"].as_i64().or(f["bitrate"].as_i64()).unwrap_or(0)));
             if !list.is_empty() {
-                *WINNER.lock().unwrap() = Some(t.clone());
-                found = Some((v, list, t));
-                break;
+                match links(vid, &t, &v, &list, &pid, &ptext)? {
+                    Ok(got) => {
+                        *WINNER.lock().unwrap() = Some(t.clone());
+                        return Ok(got);
+                    }
+                    Err(why) => {
+                        // Links given but refused (seen with a free account): the next way may still work.
+                        debuglog::info("downloads", &format!("{} {}: links refused", t.name, t.version.split('.').next().unwrap_or("")), None, &[("why", why.clone())]);
+                        last = why;
+                        continue;
+                    }
+                }
             }
             streaming_only = true;
             debuglog::info("downloads", &format!("{} {}: no download links", t.name, t.version.split('.').next().unwrap_or("")), None, &[("audio_formats", n_all.to_string())]);
@@ -448,9 +459,17 @@ fn stream_once(vid: &str) -> Result<AudioStream, (&'static str, String)> {
             break;
         }
     }
-    let Some((res, list, tv)) = found else {
-        return Err(if streaming_only { ("formats", "YouTube only offered its new streaming format, which can't be downloaded".into()) } else { ("ask", format!("YouTube refused: {refusal}")) });
-    };
+    Err(if !last.is_empty() {
+        ("link", last)
+    } else if streaming_only {
+        ("formats", "YouTube only offered its new streaming format, which can't be downloaded".into())
+    } else {
+        ("ask", format!("YouTube refused: {refusal}"))
+    })
+}
+
+/// Unscrambles and checks up to two of `list`'s links: the stream, or why none worked.
+fn links(vid: &str, tv: &Tv, res: &Value, list: &[Value], pid: &str, ptext: &str) -> Result<Result<AudioStream, String>, (&'static str, String)> {
     let mut last = String::new();
     for f in list.iter().take(2) {
         let cipher = f["signatureCipher"].as_str().or(f["cipher"].as_str()).map(query);
@@ -460,7 +479,7 @@ fn stream_once(vid: &str) -> Result<AudioStream, (&'static str, String)> {
         }
         let n = param(&raw, "n");
         let s = cipher.as_ref().and_then(|c| c.get("s").cloned());
-        let (nm, sm) = solve(&format!("{pid}-tcl"), &ptext, &n.iter().cloned().collect::<Vec<_>>(), &s.iter().cloned().collect::<Vec<_>>()).map_err(|e| ("unscramble", e))?;
+        let (nm, sm) = solve(&format!("{pid}-tcl"), ptext, &n.iter().cloned().collect::<Vec<_>>(), &s.iter().cloned().collect::<Vec<_>>()).map_err(|e| ("unscramble", e))?;
         let mut url = raw.clone();
         if let Some(n) = &n {
             url = set_param(&url, "n", nm.get(n).ok_or(("unscramble", "couldn't unscramble the speed code".to_string()))?);
@@ -471,7 +490,7 @@ fn stream_once(vid: &str) -> Result<AudioStream, (&'static str, String)> {
         }
         let code = engine().http.get(&url).header("User-Agent", &tv.ua).header("Range", "bytes=0-1").send().map(|r| r.status().as_u16()).unwrap_or(0);
         if code != 200 && code != 206 {
-            last = format!("YouTube refused the unscrambled link (HTTP {code})");
+            last = if code == 403 { "YouTube refused the download links (it does this for free accounts)".into() } else { format!("YouTube refused the download links (HTTP {code})") };
             continue;
         }
         let gain = f["loudnessDb"].as_f64().or(res["playerConfig"]["audioConfig"]["loudnessDb"].as_f64()).map(|l| -l as f32).unwrap_or(0.0);
@@ -484,7 +503,7 @@ fn stream_once(vid: &str) -> Result<AudioStream, (&'static str, String)> {
             ("client", format!("{} {}", tv.name, tv.version.split('.').next().unwrap_or(""))),
             ("ciphered", s.is_some().to_string()),
         ]);
-        return Ok(AudioStream {
+        return Ok(Ok(AudioStream {
             url,
             user_agent: tv.ua.clone(),
             gain_db: gain,
@@ -492,9 +511,9 @@ fn stream_once(vid: &str) -> Result<AudioStream, (&'static str, String)> {
             duration_ms: f["approxDurationMs"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0),
             ext: ext.into(),
             mime: if ext == "webm" { "audio/webm".into() } else { "audio/mp4".into() },
-        });
+        }));
     }
-    Err(("link", if last.is_empty() { "YouTube's links couldn't be read".into() } else { last }))
+    Ok(Err(if last.is_empty() { "YouTube's links couldn't be read".into() } else { last }))
 }
 
 /// The fast way, with one retry after fetching yt-dlp's newest fixes when YouTube changed something.
@@ -506,7 +525,7 @@ pub fn stream(vid: &str) -> Option<AudioStream> {
             Some(s)
         }
         Err((step, why)) => {
-            let fixed = (step == "unscramble" && update_solver()) || ((step == "ask" || step == "formats") && update_tv());
+            let fixed = ((step == "unscramble" || step == "link") && update_solver()) || ((step == "ask" || step == "formats") && update_tv());
             if fixed {
                 if let Ok(s) = stream_once(vid) {
                     report(Way::Fast, true, "after fetching yt-dlp's newest fixes");

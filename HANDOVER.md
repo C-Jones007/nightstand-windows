@@ -93,6 +93,11 @@ Signed-out links are refused (bot check). When signed in, three ways, each repor
 3. **Background recording** (`web::record`, page 2 = `RECORDER`, opened only when used): plays a
    queued song in the muted page (ads play silently, not captured), only while no music plays.
 
+Free accounts: every fast link gets HTTP 403 (tested on the phone emulator; Premium works on the
+same player versions). Each way gets its turn after a refusal (`links()`), a "link" failure also
+fetches the newest solver once, and the reason says "it does this for free accounts"; free
+accounts then fall back to recording. `NS_PLAYER_ID=<8 chars>` makes the test use a given player.
+
 Health: `fastdl::report`/`summary` (prefs key `dl_health`), shown in Settings › Offline music with
 "Check downloads now" (`fastdl::check_now`). On an unscramble failure yt-dlp's newest solver is
 fetched from `github.com/yt-dlp/ejs/releases/latest/download/`; on "ask"/"formats" failures the TV
@@ -114,7 +119,7 @@ solve tried once more (Android once saw the page refuse to run scripts). Test sw
 
 ## Open tasks / known issues
 
-- Signed-in downloads: test with a FREE account (WEB_REMIX likely needs a PO token for those).
+- Free accounts can't use the fast way (403, probably needs a PO token); they record instead.
 - Check whether accounts share one library on Windows (they did on the phone before 1.3.1).
 - Watch the logs from beta testers: do bot checks still come, and after how many requests an hour?
 - Moods now fill in over days on a new install (300 lookups a day).
