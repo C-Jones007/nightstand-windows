@@ -435,7 +435,12 @@ fn stream_once(vid: &str) -> Result<AudioStream, (&'static str, String)> {
                 .filter(|f| f.get("url").is_some() || f.get("signatureCipher").is_some() || f.get("cipher").is_some())
                 .filter(|f| !f["isDrc"].as_bool().unwrap_or(false) && f["audioTrack"]["audioIsDefault"].as_bool().unwrap_or(true))
                 .collect();
-            list.sort_by_key(|f| -(f["averageBitrate"].as_i64().or(f["bitrate"].as_i64()).unwrap_or(0)));
+            // AAC (audio/mp4) first, then the best quality: this app's own player decodes AAC but
+            // not Opus (audio/webm), and an Opus song had to play through the web player instead,
+            // which crackled. YouTube offers AAC at the same top quality (itag 141, 256 kbps).
+            // (Tests can still get the old order, Opus first: NIGHTSTAND_OPUS_FIRST.)
+            let opus_first = std::env::var_os("NIGHTSTAND_OPUS_FIRST").is_some();
+            list.sort_by_key(|f| (!opus_first && !f["mimeType"].as_str().unwrap_or("").starts_with("audio/mp4"), -(f["averageBitrate"].as_i64().or(f["bitrate"].as_i64()).unwrap_or(0))));
             if !list.is_empty() {
                 match links(vid, &t, &v, &list, &pid, &ptext)? {
                     Ok(got) => {

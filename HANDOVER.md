@@ -8,6 +8,9 @@ has its own `HANDOVER.md`; most logic is kept the same in both (`ytmusic.rs` ↔
 
 ## Current state
 
+- 2026-12-15 14:00, branch `1.3.5-fix-crackle` (from `1.3.4-beta`, not merged): fix for choppy,
+  popping sound in 1.3.4-beta. See "Crackle fix" below. Version numbers not changed (the owner builds).
+
 - 2026-12-15: the `1.3.1` beta was merged into `master` as **1.3.4** (app and setup), on the owner's
   say-so, matching the phone app's 1.3.4. On every clash the beta's code was kept: it already held
   copies of master's releases (auto groups, moods, "not a bot" fix, 1.3.2's skip fix), and master's
@@ -115,6 +118,43 @@ ends when it has the song's first-seen length and the sound stops for 5 s (the 4
 solve tried once more (Android once saw the page refuse to run scripts). Test switches: `--dltest [video]`, `--rectest [video]`, `--keeptest [video]` (makes the file, adds nothing)
 (results in `%TEMP%\nightstand-dltest.txt`). Against YouTube's terms, like any downloader.
 
+## Crackle fix (2026-12-15, branch `1.3.5-fix-crackle`)
+
+What the owner heard on 1.3.4-beta: choppy sound with pops, "like a record player", on every song.
+
+- **Cause 1, Opus links.** The fast way sorted links by bitrate only, so it mostly picked itag 774
+  (Opus in webm, ~260 kbps) over itag 141 (AAC, 256 kbps). symphonia has no Opus decoder ("can't
+  decode the song: unsupported codec"), so ~6 in 10 songs fell back to the hidden web player.
+  `fastdl::stream_once` now puts audio/mp4 first (then bitrate). `NIGHTSTAND_OPUS_FIRST` brings back
+  the old order for tests (forces the web-player path).
+- **Cause 2, web-player gaps.** Measured with `--listen` on what was playing: a ~5 ms hole about every
+  3 s. `Song::refill` put in 256 frames of silence whenever the page's sound was late (a hard stop
+  and start = click). Now it keeps `LIVE_FADE` (240) frames back, fades out over them when the sound
+  runs out, waits for `LIVE_REFILL_MS` (500 ms), and fades back in. The deck starts at 750 ms
+  buffered (was 250). Test: `late_web_sound_does_not_click`.
+- **Cause 3, lost pieces in the page.** Clicks sat on the page's piece joins: ScriptProcessor runs on
+  the page's busy main thread and drops pieces. The page script now takes the sound with an
+  AudioWorklet (sound thread; pieces queue in its port). YouTube Music's CSP refused the blob worklet,
+  so `make_page` calls DevTools `Page.setBypassCSP` for the hidden player pages only. ScriptProcessor
+  (8192 frames) stays as the backup; the log says which: "player N: sound taken by worklet".
+- **Measured (Häxprocess, 90 s, owner's equalizer, volume 74):** web player before ≈ 1 click every
+  2 s (10 holes + 5 splices in 30 s); after: 3 click moments, the same 3 as the AAC version (drum hits).
+  AAC way: 0 gaps, 0 cut-off frames, clip guard idle. The equalizer is not the cause.
+- **New tools:**
+  - `--soundtap VIDEO [SECS] [VOLUME]`: plays one song with the speakers silent and saves exactly
+    what they'd get to `%TEMP%\nightstand-tap.raw` (f32 stereo), with counts in
+    `%TEMP%\nightstand-soundtap.txt`. `NIGHTSTAND_EQ` (settings JSON) and `NIGHTSTAND_EQ_OFF`
+    compare equalizer settings.
+  - `--listen [SECS]`: records what Windows plays (WASAPI loopback, any app) to
+    `%TEMP%\nightstand-listen.raw`.
+  - `python tools\soundcheck.py FILE.raw` scores a tap or listen file: looks for exact-silence gaps, sample jumps 30× the local median, and runs
+    where the sound stands still (that last one also flags quiet bass, so compare with the AAC way).
+  - In the app: every 10 s with a problem, the log gets "sound gaps …" (`log.txt`) and a `sound`
+    line in the troubleshooting log (speakers waited, web player late, frames cut off).
+- Not re-tested: background recording for free accounts (same page script, so it gets the worklet
+  too). The installed app and a test copy share the web player folders: close the installed app
+  before testing the web player.
+
 ## Gotchas
 
 - When YouTube refuses the audio, songs play through YouTube Music's own web player (`audio/web.rs`,
@@ -123,6 +163,8 @@ solve tried once more (Android once saw the page refuse to run scripts). Test sw
 
 ## Open tasks / known issues
 
+- Crackle fix on `1.3.5-fix-crackle`: test in the next beta, including background recording with a
+  free account; then merge.
 - Free accounts can't use the fast way (403, probably needs a PO token); they record instead.
 - Check whether accounts share one library on Windows (they did on the phone before 1.3.1).
 - Watch the logs from beta testers: do bot checks still come, and after how many requests an hour?

@@ -99,6 +99,21 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         return Ok(());
     }
+    // Sound check: `--soundtap VIDEO [SECONDS] [VOLUME 0-100]` plays one song with the speakers
+    // silent, saves exactly what they would have played to %TEMP%\nightstand-tap.raw (32-bit float
+    // stereo) and counts gaps, late web-player sound, cut-off frames and clip-guard work.
+    // NIGHTSTAND_EQ_OFF and NIGHTSTAND_EQ (settings JSON) compare equalizer settings.
+    if args.first().map(String::as_str) == Some("--soundtap") {
+        sound_tap(&args);
+        return Ok(());
+    }
+    // Listen check: `--listen [SECONDS]` records what Windows is playing right now (any app) to
+    // %TEMP%\nightstand-listen.raw (32-bit float, the speakers' own rate and channels), to look
+    // for gaps and clicks in what you actually hear.
+    if args.first().map(String::as_str) == Some("--listen") {
+        listen(args.get(1).and_then(|s| s.parse().ok()).unwrap_or(30));
+        return Ok(());
+    }
     if args.first().map(String::as_str) == Some("--playtest") {
         play_test();
         return Ok(());
@@ -287,6 +302,75 @@ fn audio_watch(secs: u64) {
         last = now;
     }
     p.pause();
+}
+
+fn listen(secs: u64) {
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    use std::io::Write;
+    let out = std::env::temp_dir().join("nightstand-listen.raw");
+    let report = std::env::temp_dir().join("nightstand-listen.txt");
+    let result = (|| -> Result<String, String> {
+        let dev = cpal::default_host().default_output_device().ok_or("no speakers")?;
+        let cfg = dev.default_output_config().map_err(|e| e.to_string())?;
+        if cfg.sample_format() != cpal::SampleFormat::F32 {
+            return Err(format!("speakers use {:?}; only 32-bit float can be recorded", cfg.sample_format()));
+        }
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<f32>>();
+        // An input stream on an output device records what it plays (WASAPI loopback).
+        let stream = dev
+            .build_input_stream(&cfg.clone().into(), move |d: &[f32], _| { let _ = tx.send(d.to_vec()); }, |e| eprintln!("listen error: {e}"), None)
+            .map_err(|e| e.to_string())?;
+        stream.play().map_err(|e| e.to_string())?;
+        let mut f = std::io::BufWriter::new(std::fs::File::create(&out).map_err(|e| e.to_string())?);
+        let t0 = std::time::Instant::now();
+        let mut n = 0usize;
+        while t0.elapsed().as_secs() < secs {
+            if let Ok(v) = rx.recv_timeout(std::time::Duration::from_millis(200)) {
+                n += v.len();
+                for x in v {
+                    let _ = f.write_all(&x.to_le_bytes());
+                }
+            }
+        }
+        drop(stream);
+        Ok(format!("{} at {} Hz, {} channels: {:.1} s recorded to {}", dev.name().unwrap_or_default(), cfg.sample_rate().0, cfg.channels(), n as f64 / cfg.channels() as f64 / cfg.sample_rate().0 as f64, out.display()))
+    })();
+    let _ = std::fs::write(&report, result.unwrap_or_else(|e| format!("failed: {e}")));
+}
+
+fn sound_tap(args: &[String]) {
+    use std::sync::atomic::Ordering;
+    let vid = args.get(1).cloned().unwrap_or_else(|| "rty3zU57KSs".into());
+    let secs: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(60);
+    let vol: f64 = args.get(3).and_then(|s| s.parse::<f64>().ok()).unwrap_or(100.0) / 100.0;
+    let raw = std::env::temp_dir().join("nightstand-tap.raw");
+    std::env::set_var("NIGHTSTAND_TAP", &raw);
+    std::env::set_var("NIGHTSTAND_TAP_SILENT", "1");
+    core::debuglog::start();
+    let p = audio::player::player();
+    p.set_volume_for_test(vol);
+    p.set_queue(vec![core::track::Track::new("sound check", "", None, Some(vid.clone()), None, Default::default())], 0, true);
+    let t0 = std::time::Instant::now();
+    while !p.now.with(|n| n.is_playing && n.position_ms > 500) && t0.elapsed().as_secs() < 40 {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    let web = p.now.with(|n| n.is_playing) && t0.elapsed().as_secs() < 40;
+    let start = (audio::output::short_count(), audio::output::late_count(), audio::output::clipped_count(), audio::eq::FRAMES.load(Ordering::Relaxed), audio::eq::SQUASHED.load(Ordering::Relaxed));
+    std::thread::sleep(std::time::Duration::from_secs(secs));
+    let n = p.now.get();
+    let frames = audio::eq::FRAMES.load(Ordering::Relaxed) - start.3;
+    let squashed = audio::eq::SQUASHED.load(Ordering::Relaxed) - start.4;
+    let lines = [
+        format!("video {vid}, {secs} s at volume {:.0}, started: {web}, at {} s of {} s", vol * 100.0, n.position_ms / 1000, n.duration_ms / 1000),
+        format!("speakers waited: {}", audio::output::short_count() - start.0),
+        format!("web player late: {}", audio::output::late_count() - start.1),
+        format!("frames cut off at full level: {}", audio::output::clipped_count() - start.2),
+        format!("clip guard turning down more than 1 dB: {:.1}% of the time", if frames > 0 { squashed as f64 * 100.0 / frames as f64 } else { 0.0 }),
+        format!("sound saved to {}", raw.display()),
+    ];
+    p.pause();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let _ = std::fs::write(std::env::temp_dir().join("nightstand-soundtap.txt"), lines.join("\n"));
 }
 
 fn play_test() {

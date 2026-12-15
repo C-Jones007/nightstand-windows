@@ -433,6 +433,11 @@ impl Player {
         self.inner.lock().unwrap().master = 0.0;
         self.apply_volumes();
     }
+    /// A volume for a test (not saved in the settings).
+    pub fn set_volume_for_test(&self, v: f64) {
+        self.inner.lock().unwrap().master = v.clamp(0.0, 1.0);
+        self.apply_volumes();
+    }
     pub fn volume(&self) -> f64 {
         self.inner.lock().unwrap().master
     }
@@ -662,7 +667,7 @@ impl Player {
                 }
                 return;
             }
-            let ready = g.decks[d].live.clone().filter(|l| l.rate.load(Ordering::Relaxed) > 0 && l.buffered_ms() >= 250);
+            let ready = g.decks[d].live.clone().filter(|l| l.rate.load(Ordering::Relaxed) > 0 && l.buffered_ms() >= 750);
             let want = if d == g.active { g.play_when_ready } else { true };
             if let Some(l) = ready {
                 g.decks[d].loading = false;

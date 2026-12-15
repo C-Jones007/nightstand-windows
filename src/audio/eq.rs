@@ -107,12 +107,23 @@ impl Eq {
 }
 
 static SETTINGS: Mutex<Option<Eq>> = Mutex::new(None);
+
+/// Frames the equalizer has worked on, and how many of them the clip guard turned down by more
+/// than 1 dB (for the sound check: a guard that works all the time squashes the music).
+pub static FRAMES: AtomicU64 = AtomicU64::new(0);
+pub static SQUASHED: AtomicU64 = AtomicU64::new(0);
 static VERSION: AtomicU64 = AtomicU64::new(1);
 
 /// The equalizer's settings now.
 pub fn get() -> Eq {
     let mut s = SETTINGS.lock().unwrap();
-    s.get_or_insert_with(|| serde_json::from_str(&engine().prefs.equalizer()).unwrap_or_default()).clone()
+    // Tests can try other settings without changing the saved ones: NIGHTSTAND_EQ (the settings
+    // as JSON, as saved in prefs.json).
+    s.get_or_insert_with(|| {
+        let json = std::env::var("NIGHTSTAND_EQ").unwrap_or_else(|_| engine().prefs.equalizer());
+        serde_json::from_str(&json).unwrap_or_default()
+    })
+    .clone()
 }
 
 /// Saves new settings; the sound changes within about 10 ms.
@@ -244,7 +255,8 @@ impl Processor {
         self.gains = [(1.0 - b).min(1.0), (1.0 + b).min(1.0)];
         self.limiter = limiter;
         self.lim_release = 1.0 - (-1.0 / (0.15 * r)).exp();
-        self.on = e.active();
+        // Tests can hear the music without the equalizer: NIGHTSTAND_EQ_OFF.
+        self.on = e.active() && std::env::var_os("NIGHTSTAND_EQ_OFF").is_none();
         self.version = v;
         self.rate = rate;
     }
@@ -256,6 +268,7 @@ impl Processor {
             return;
         }
         const CEIL: f64 = 0.97;
+        let mut squashed = 0u64;
         for f in out.iter_mut() {
             let mut s = [f[0] as f64 * self.pre, f[1] as f64 * self.pre];
             for (b, st) in self.filters.iter_mut() {
@@ -280,6 +293,9 @@ impl Processor {
                 self.lim_gain = if want < self.lim_gain { want } else { self.lim_gain + (1.0f64.min(want) - self.lim_gain) * self.lim_release };
                 s[0] *= self.lim_gain;
                 s[1] *= self.lim_gain;
+                if self.lim_gain < 0.891 {
+                    squashed += 1;
+                }
             }
             if s[0].is_finite() && s[1].is_finite() {
                 *f = [s[0] as f32, s[1] as f32];
@@ -289,6 +305,8 @@ impl Processor {
                 self.filters.iter_mut().for_each(|x| x.1 = State::default());
             }
         }
+        FRAMES.fetch_add(out.len() as u64, Ordering::Relaxed);
+        SQUASHED.fetch_add(squashed, Ordering::Relaxed);
     }
 }
 

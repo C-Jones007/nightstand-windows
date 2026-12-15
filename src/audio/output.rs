@@ -30,6 +30,10 @@ pub struct Song {
     live: Option<(usize, std::sync::Arc<super::web::Live>)>,
     /// Frames of silence left in pending while waiting for the web player (not counted as played).
     silent: usize,
+    /// The web player's sound ran out: silence until enough has come again (counted once per gap).
+    waiting: bool,
+    /// The web player's sound level now: fades in after a wait, out before one (no clicks).
+    gain: f32,
     track_id: u32,
     pub rate: u32,
     channels: usize,
@@ -50,6 +54,11 @@ pub struct Song {
     /// The rate-change filter, made for this song's rate and the speakers' rate.
     filter: Option<(u32, std::sync::Arc<Vec<f32>>)>,
 }
+
+/// Web player sound: frames kept back to fade out over when it runs out (5 ms at 48 kHz).
+const LIVE_FADE: usize = 240;
+/// Web player sound: how much must have come before playing on after it ran out.
+const LIVE_REFILL_MS: usize = 500;
 
 /// Rate-change filter length (frames on each side of the point being played: TAPS / 2).
 const TAPS: usize = 48;
@@ -113,6 +122,8 @@ impl Song {
             decoder: Some(decoder),
             live: None,
             silent: 0,
+            waiting: false,
+            gain: 1.0,
             rate,
             channels: params.channels.map(|c| c.count()).unwrap_or(2).max(1),
             pending: vec![],
@@ -136,6 +147,8 @@ impl Song {
             decoder: None,
             live: Some((i, l)),
             silent: 0,
+            waiting: false,
+            gain: 1.0,
             track_id: 0,
             rate,
             channels: 2,
@@ -167,6 +180,9 @@ impl Song {
             self.pending_pos = 0;
             self.silent = 0;
             self.played = (ms.max(0) as u64 * self.rate as u64) / 1000;
+            // Wait for the new place's sound, then fade it in.
+            self.waiting = true;
+            self.gain = 0.0;
             self.ended = false;
             self.win.fill([0.0; 2]);
             self.tail = 0;
@@ -193,24 +209,49 @@ impl Song {
     /// Decodes the next packet into pending. False at the end of the song.
     fn refill(&mut self) -> bool {
         if let Some((_, l)) = &self.live {
+            // The web player's sound comes in pieces, sometimes late. A few frames are always kept
+            // back, so when it runs out the music fades out over them instead of stopping dead
+            // (a click); then it waits until LIVE_REFILL_MS has come and fades back in. Before,
+            // each late piece made a 5 ms hole, about every 3 s: heard as crackle.
             let mut b = l.buf.lock().unwrap();
+            let ended = l.ended.load(Ordering::Relaxed);
             self.pending.clear();
             self.pending_pos = 0;
-            if b.is_empty() {
-                if l.ended.load(std::sync::atomic::Ordering::Relaxed) {
-                    return false;
-                }
-                // Waiting for the web player: a moment of silence.
+            if b.is_empty() && ended {
+                return false;
+            }
+            let refill = self.rate as usize * LIVE_REFILL_MS / 1000;
+            if self.waiting && (b.len() >= refill || ended) {
+                self.waiting = false;
+            }
+            if self.waiting {
                 self.pending.resize(256 * 2, 0.0);
                 self.silent = 256;
                 return true;
             }
-            let n = b.len().min(1024);
-            for f in b.drain(..n) {
-                self.pending.push(f[0]);
-                self.pending.push(f[1]);
+            let step = 1.0 / LIVE_FADE as f32;
+            let running_out = b.len() <= LIVE_FADE && !ended;
+            let n = if running_out { b.len() } else { (b.len() - if ended { 0 } else { LIVE_FADE }).min(1024) };
+            let from = self.gain;
+            for (k, f) in b.drain(..n).enumerate() {
+                // Running out: from the level now down to nothing over the frames left.
+                self.gain = if running_out { from * (1.0 - (k + 1) as f32 / n as f32) } else { (self.gain + step).min(1.0) };
+                self.pending.push(f[0] * self.gain);
+                self.pending.push(f[1] * self.gain);
             }
-            self.silent = 0;
+            if running_out {
+                self.waiting = true;
+                self.gain = 0.0;
+                if self.played > 0 {
+                    LATE.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            if self.pending.is_empty() {
+                self.pending.resize(256 * 2, 0.0);
+                self.silent = 256;
+            } else {
+                self.silent = 0;
+            }
             return true;
         }
         let (Some(format), Some(decoder)) = (self.format.as_mut(), self.decoder.as_mut()) else { return false };
@@ -359,11 +400,18 @@ impl Mixer {
             }
         }
         self.eq.process(out, rate);
+        let mut clipped = 0u64;
         for f in out.iter_mut() {
+            if f[0].abs() > 1.0 || f[1].abs() > 1.0 {
+                clipped += 1;
+            }
             f[0] = f[0].clamp(-1.0, 1.0);
             f[1] = f[1].clamp(-1.0, 1.0);
             self.recent[self.recent_pos] = (f[0] + f[1]) * 0.5;
             self.recent_pos = (self.recent_pos + 1) % self.recent.len();
+        }
+        if clipped > 0 {
+            CLIPPED.fetch_add(clipped, Ordering::Relaxed);
         }
     }
 
@@ -404,6 +452,45 @@ pub fn short_count() -> u64 {
     SHORT.load(Ordering::Relaxed)
 }
 
+/// Times the web player's sound ran out while its song played (each one is a short gap you hear).
+static LATE: AtomicU64 = AtomicU64::new(0);
+
+/// How often the web player's sound ran out so far.
+pub fn late_count() -> u64 {
+    LATE.load(Ordering::Relaxed)
+}
+
+/// Frames that went past full level and were cut off (heard as crackle).
+static CLIPPED: AtomicU64 = AtomicU64::new(0);
+
+/// How many frames were cut off at full level so far.
+pub fn clipped_count() -> u64 {
+    CLIPPED.load(Ordering::Relaxed)
+}
+
+/// Sound check for tests: NIGHTSTAND_TAP=file saves exactly what goes to the speakers (32-bit
+/// float stereo, no header); with NIGHTSTAND_TAP_SILENT the speakers get silence meanwhile.
+static TAP: std::sync::OnceLock<Option<(Mutex<Sender<Vec<[f32; 2]>>>, bool)>> = std::sync::OnceLock::new();
+
+fn tap() -> &'static Option<(Mutex<Sender<Vec<[f32; 2]>>>, bool)> {
+    TAP.get_or_init(|| {
+        let path = std::env::var_os("NIGHTSTAND_TAP")?;
+        let mut file = std::io::BufWriter::new(std::fs::File::create(path).ok()?);
+        let (tx, rx) = channel::<Vec<[f32; 2]>>();
+        std::thread::spawn(move || {
+            use std::io::Write;
+            for v in rx {
+                for f in v {
+                    let _ = file.write_all(&f[0].to_le_bytes());
+                    let _ = file.write_all(&f[1].to_le_bytes());
+                }
+                let _ = file.flush();
+            }
+        });
+        Some((Mutex::new(tx), std::env::var_os("NIGHTSTAND_TAP_SILENT").is_some()))
+    })
+}
+
 /// Gives the mixing thread the priority Windows uses for audio (MMCSS "Pro Audio"), or at least
 /// a high one, so other work can't delay it.
 fn boost_audio_thread() {
@@ -423,7 +510,7 @@ fn boost_audio_thread() {
 fn mix_ahead(mixer: SharedMixer, ring: Ring) {
     boost_audio_thread();
     let mut chunk: Vec<[f32; 2]> = vec![];
-    let mut logged = (0u64, std::time::Instant::now());
+    let mut logged = ((0u64, 0u64, 0u64), std::time::Instant::now());
     // Tests can try a shorter buffer (about how the old way behaved): NIGHTSTAND_AHEAD_MS.
     let ahead: u32 = std::env::var("NIGHTSTAND_AHEAD_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(AHEAD_MS);
     loop {
@@ -431,13 +518,16 @@ fn mix_ahead(mixer: SharedMixer, ring: Ring) {
         let have = ring.lock().map(|r| r.len()).unwrap_or(0);
         if have >= (rate * ahead / 1000) as usize {
             std::thread::sleep(std::time::Duration::from_millis(3));
-            #[cfg(debug_assertions)]
-            {
-                let short = SHORT.load(Ordering::Relaxed);
-                if short != logged.0 && logged.1.elapsed().as_secs() >= 10 {
-                    log::i("Audio", format!("speakers were waiting for sound {} times", short - logged.0));
-                    logged = (short, std::time::Instant::now());
-                }
+            // Gaps in the sound go to the troubleshooting log (at most every 10 s), so crackle
+            // can be measured, not only heard.
+            let now = (SHORT.load(Ordering::Relaxed), LATE.load(Ordering::Relaxed), CLIPPED.load(Ordering::Relaxed));
+            if now != logged.0 && logged.1.elapsed().as_secs() >= 10 {
+                let (s, l, c) = (now.0 - logged.0 .0, now.1 - logged.0 .1, now.2 - logged.0 .2);
+                logged = (now, std::time::Instant::now());
+                std::thread::spawn(move || {
+                    log::w("Audio", format!("sound gaps in the last 10 s: speakers waited {s}, web player late {l}; frames cut off at full level {c}"));
+                    crate::core::debuglog::info("sound", "gaps or crackle in the last 10 s", None, &[("speakers_waited", s.to_string()), ("web_player_late", l.to_string()), ("frames_cut_off", c.to_string())]);
+                });
             }
             continue;
         }
@@ -551,6 +641,8 @@ fn open_stream(mixer: &SharedMixer, ring: &Ring, failed: Sender<()>) -> Result<(
         }
         let mut q = r.lock().unwrap_or_else(|e| e.into_inner());
         let mut short = false;
+        let tap = tap();
+        let mut tapped = if tap.is_some() { Vec::with_capacity(n) } else { vec![] };
         for i in 0..n {
             let f = match q.pop_front() {
                 Some(f) => f,
@@ -559,7 +651,16 @@ fn open_stream(mixer: &SharedMixer, ring: &Ring, failed: Sender<()>) -> Result<(
                     [0.0; 2]
                 }
             };
-            out(i, f);
+            if let Some((_, silent)) = tap {
+                tapped.push(f);
+                out(i, if *silent { [0.0; 2] } else { f });
+            } else {
+                out(i, f);
+            }
+        }
+        drop(q);
+        if let Some((tx, _)) = tap {
+            let _ = tx.lock().map(|t| t.send(tapped));
         }
         if short {
             SHORT.fetch_add(1, Ordering::Relaxed);
@@ -643,6 +744,41 @@ fn open_stream(mixer: &SharedMixer, ring: &Ring, failed: Sender<()>) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Web player sound that runs out now and then fades out and back in: no jump between two
+    /// frames is bigger than the tone itself makes (before, it stopped dead: a click).
+    #[test]
+    fn late_web_sound_does_not_click() {
+        let l = std::sync::Arc::new(crate::audio::web::Live::new());
+        l.rate.store(48000, Ordering::Relaxed);
+        let tone = |i: usize| ((i as f32) * 2.0 * std::f32::consts::PI * 200.0 / 48000.0).sin() * 0.5;
+        let mut fed = 0usize;
+        let mut feed = |n: usize| {
+            let mut b = l.buf.lock().unwrap();
+            for _ in 0..n {
+                b.push_back([tone(fed); 2]);
+                fed += 1;
+            }
+        };
+        feed(12000);
+        let mut song = Song::live(0, l.clone(), 0);
+        let mut out = vec![[0.0f32; 2]; 480];
+        let mut all = vec![];
+        for round in 0..400 {
+            // Pieces of 8192 frames arrive late now and then (rounds of 10 ms).
+            if round % 17 == 0 && !(34..=68).contains(&round) {
+                feed(8192);
+            }
+            out.fill([0.0; 2]);
+            song.mix_into(&mut out, 48000, 1.0);
+            all.extend(out.iter().map(|f| f[0]));
+        }
+        let worst = all.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        // The tone's own biggest step: 0.5 * 2π * 200 / 48000 ≈ 0.013.
+        println!("ran out {} times, biggest step {worst:.4}", LATE.load(Ordering::Relaxed));
+        assert!(LATE.load(Ordering::Relaxed) >= 1, "the test should run out at least once");
+        assert!(worst < 0.03, "a click: step {worst}");
+    }
 
     /// The rate-change filter rebuilds a 44.1 kHz tone at 48 kHz points almost exactly (the old
     /// way, repeating samples, was off by up to ~30% at high notes).

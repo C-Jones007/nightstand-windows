@@ -3,6 +3,13 @@
 All changes to Nightstand Player for Windows, newest first. Downloads are on the
 [releases page](https://github.com/C-Jones007/nightstand-windows/releases).
 
+## 2026-12-15 13:59 (crackle fix, for the next beta)
+
+- Fixed: music no longer crackles or pops while playing.
+- Improved: most songs now play directly, in the same top quality.
+- Improved: songs played through the web page sound smooth too.
+- New: the troubleshooting log notes any gaps in the sound.
+
 ## 2026-12-15 03:00 (1.3.4)
 
 - New: everything tested in the 1.3.1 beta is now in the main app.

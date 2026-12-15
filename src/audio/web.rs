@@ -17,7 +17,7 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    AddScriptToExecuteOnDocumentCreatedCompletedHandler, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, ExecuteScriptCompletedHandler,
+    AddScriptToExecuteOnDocumentCreatedCompletedHandler, CallDevToolsProtocolMethodCompletedHandler, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, ExecuteScriptCompletedHandler,
     ScriptDialogOpeningEventHandler, WebMessageReceivedEventHandler,
 };
 use windows::core::{w, Interface, HSTRING, PCWSTR, PWSTR};
@@ -37,7 +37,7 @@ pub struct Live {
 }
 
 impl Live {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Live { buf: Mutex::new(VecDeque::new()), rate: AtomicU32::new(0), ended: AtomicBool::new(false), epoch: AtomicU64::new(0) }
     }
     pub fn buffered_ms(&self) -> i64 {
@@ -302,7 +302,8 @@ fn loader_path() -> std::path::PathBuf {
 }
 
 /// Runs in the page from its start:
-/// - takes the song's sound (Web Audio) and sends it to the app in pieces of 4096 frames;
+/// - takes the song's sound (Web Audio, an AudioWorklet on the sound thread) and sends it to the
+///   app in pieces of 8192 frames;
 /// - keeps the page's own volume at full (Nightstand sets the volume) and play/pause as wanted;
 /// - stops the song at its end (YouTube Music would go on to its own next song);
 /// - answers "Are you still there?".
@@ -323,20 +324,54 @@ window.__nsCap = (v) => {
   try {
     const ctx = new AudioContext({ latencyHint: 'playback' });
     const src = ctx.createMediaElementSource(v);
-    const sp = ctx.createScriptProcessor(4096, 2, 2);
-    src.connect(sp); sp.connect(ctx.destination);
-    sp.onaudioprocess = e => {
-      const o0 = e.outputBuffer.getChannelData(0), o1 = e.outputBuffer.getChannelData(1); o0.fill(0); o1.fill(0);
+    v.__nsCap = ctx;
+    // Sends 8192 frames (left, right) to the app as "a|epoch|rate|base64 of 16-bit stereo".
+    const send = (l, r) => {
       const ns = window.__ns;
       if (v.paused || ns.ended || document.querySelector('.ad-showing')) return;
-      const l = e.inputBuffer.getChannelData(0), r = e.inputBuffer.numberOfChannels > 1 ? e.inputBuffer.getChannelData(1) : l;
       const n = l.length, b = new Int16Array(n * 2);
       for (let i = 0; i < n; i++) { b[2*i] = Math.max(-1, Math.min(1, l[i])) * 32767; b[2*i+1] = Math.max(-1, Math.min(1, r[i])) * 32767; }
       const u8 = new Uint8Array(b.buffer); let s = '';
       for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
       chrome.webview.postMessage('a|' + ns.epoch + '|' + ctx.sampleRate + '|' + btoa(s));
     };
-    v.__nsCap = ctx;
+    // The old way (ScriptProcessor): runs on the page's busy main thread, which now and then
+    // misses a piece (heard as a click). Only used if the page refuses the worklet.
+    const old = (why) => {
+      window.__ns.capMode = 'script (' + why + ')';
+      const sp = ctx.createScriptProcessor(8192, 2, 2);
+      src.connect(sp); sp.connect(ctx.destination);
+      sp.onaudioprocess = e => {
+        e.outputBuffer.getChannelData(0).fill(0); e.outputBuffer.getChannelData(1).fill(0);
+        const l = e.inputBuffer.getChannelData(0);
+        send(l, e.inputBuffer.numberOfChannels > 1 ? e.inputBuffer.getChannelData(1) : l);
+      };
+    };
+    // The AudioWorklet runs on the sound thread: every frame is collected, none are lost; the
+    // pieces wait in its message queue until the page has time to pass them on.
+    const code = `class C extends AudioWorkletProcessor {
+      constructor() { super(); this.n = 0; this.l = new Float32Array(8192); this.r = new Float32Array(8192); }
+      process(ins) {
+        const i = ins[0];
+        if (i && i.length) {
+          const l = i[0], r = i.length > 1 ? i[1] : i[0];
+          for (let k = 0; k < l.length; k++) {
+            this.l[this.n] = l[k]; this.r[this.n] = r[k];
+            if (++this.n === 8192) { this.port.postMessage([this.l, this.r], [this.l.buffer, this.r.buffer]); this.l = new Float32Array(8192); this.r = new Float32Array(8192); this.n = 0; }
+          }
+        }
+        return true;
+      }
+    }
+    registerProcessor('ns-cap', C);`;
+    let url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+    try { if (window.trustedTypes) url = trustedTypes.createPolicy('ns-cap', { createScriptURL: u => u }).createScriptURL(url); } catch (e) {}
+    ctx.audioWorklet.addModule(url).then(() => {
+      const w = new AudioWorkletNode(ctx, 'ns-cap', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] });
+      w.port.onmessage = e => send(e.data[0], e.data[1]);
+      src.connect(w); w.connect(ctx.destination);
+      window.__ns.capMode = 'worklet';
+    }).catch(e => old(String(e).slice(0, 120)));
   } catch (err) { window.__ns.capErr = String(err); }
 };
 setInterval(() => {
@@ -359,6 +394,9 @@ setInterval(() => {
 }, 100);
 "#;
 
+/// The last capture way logged for each page.
+static CAP_SEEN: Mutex<[String; N]> = Mutex::new([const { String::new() }; N]);
+
 fn poll_script(w: &Want) -> String {
     let seek = w.seek_ms.map(|ms| format!("if (v && !ad) {{ v.currentTime = {}; ns.ended = false; }}", ms as f64 / 1000.0)).unwrap_or_default();
     format!(
@@ -370,7 +408,7 @@ fn poll_script(w: &Want) -> String {
   if (v && ns.want && !ns.ended && v.paused && v.readyState >= 2) v.play().catch(() => {{}});
   const e = document.querySelector('yt-playability-error-supported-renderers');
   return JSON.stringify({{ t: v ? v.currentTime : -1, d: v && isFinite(v.duration) ? v.duration : 0, paused: v ? v.paused : true,
-    ended: ns.ended, ad, err: e ? e.innerText.trim().slice(0, 100) : '', ready: v ? v.readyState : -1, capErr: ns.capErr || '',
+    ended: ns.ended, ad, err: e ? e.innerText.trim().slice(0, 100) : '', ready: v ? v.readyState : -1, capErr: ns.capErr || '', cap: ns.capMode || '',
     page: location.pathname + '?v=' + (window.__nsVid ? window.__nsVid() || '' : '') }}); }})()"#,
         play = w.play,
         id = clean(&w.id),
@@ -486,6 +524,15 @@ fn poll(i: usize) {
         let ended = v["ended"].as_bool().unwrap_or(false);
         let err = v["err"].as_str().unwrap_or("").to_string();
         let cap_err = v["capErr"].as_str().unwrap_or("").to_string();
+        // How the page takes the sound (the worklet, or the old way and why): logged once.
+        let cap = v["cap"].as_str().unwrap_or("").to_string();
+        if !cap.is_empty() {
+            let mut seen = CAP_SEEN.lock().unwrap();
+            if seen[i] != cap {
+                log::i("WebPlayer", format!("player {i}: sound taken by {cap}"));
+                seen[i] = cap;
+            }
+        }
         let mut wg = WANT[i].lock().unwrap();
         let Some(want) = wg.as_mut() else { return Ok(()) };
         // An answer from the song before (the page is still switching): not ours.
@@ -651,6 +698,19 @@ unsafe fn make_page(env: &ICoreWebView2Environment, hwnd: HWND, i: usize) -> win
     let h = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(())));
     unsafe {
         let _ = web.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(PAGE_SCRIPT), &h);
+    }
+    // YouTube Music's page rules (CSP) refuse the sound worklet our script makes; this hidden
+    // page is only ours, so the browser is told to skip those rules here (the worklet takes the
+    // sound on the sound thread, without the clicks of the old way). Settings and the shown
+    // pages are not affected.
+    let h = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|hr, _| {
+        if hr.is_err() {
+            log::w("WebPlayer", format!("couldn't lift the page rules: {hr:?}"));
+        }
+        Ok(())
+    }));
+    unsafe {
+        let _ = web.CallDevToolsProtocolMethod(w!("Page.setBypassCSP"), w!("{\"enabled\":true}"), &h);
     }
     // YouTube Music asks "Leave site?" when a playing page is left; nobody can see the question
     // here, so the page would wait for ever. Always say yes (also to any other page dialog).
