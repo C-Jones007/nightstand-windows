@@ -3536,7 +3536,7 @@ dependencies = [
 
 [[package]]
 name = "nightstand"
-version = "1.3.4-beta"
+version = "1.3.5-beta"
 dependencies = [
  "ab_glyph",
  "aes",
