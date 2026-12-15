@@ -1,5 +1,6 @@
 pub mod json;
 pub mod log;
+pub mod debuglog;
 pub mod prefs;
 pub mod store;
 pub mod track;
@@ -13,7 +14,9 @@ pub mod startup;
 pub mod updates;
 pub mod offline;
 pub mod extras;
+pub mod fastdl;
 pub mod season;
 pub mod bugreports;
 pub mod commands;
 pub mod widget;
+pub mod signin_fresh;

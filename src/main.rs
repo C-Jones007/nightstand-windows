@@ -12,6 +12,29 @@ fn main() -> Result<(), slint::PlatformError> {
         std::env::set_var("SLINT_BACKEND", "winit-software");
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--eqtest") {
+        eq_test();
+        return Ok(());
+    }
+    if args.first().map(String::as_str) == Some("--signinfresh") {
+        core::signin_fresh::now();
+        return Ok(());
+    }
+    if args.first().map(String::as_str) == Some("--moodstest") {
+        // The moods (auto groups) as the Moods page shows them, wildest first, and what plays.
+        let e = core::engine::engine();
+        e.load_playlists(false);
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        let all = e.genre_playlists.get();
+        println!("{} moods", all.len());
+        for p in &all {
+            let q = e.group_queue(&p.name);
+            let next = e.next_group(&p.name).map(|n| n.name).unwrap_or_else(|| "-".into());
+            let first: Vec<String> = q.iter().take(2).map(|t| format!("{} - {}", t.artist, t.title)).collect();
+            println!("{:>20}: {:>4} songs, then {:<18} first: {}", p.name, q.len(), next, first.join(" | "));
+        }
+        return Ok(());
+    }
     if args.first().map(String::as_str) == Some("--resolvetest") {
         let e = core::engine::engine();
         e.load_playlists(true);
@@ -21,6 +44,59 @@ fn main() -> Result<(), slint::PlatformError> {
     if args.first().map(String::as_str) == Some("--ytprobe") {
         let e = core::engine::engine();
         e.yt.probe(args.get(1).map(String::as_str).unwrap_or("QMUJ3934iWI"));
+        return Ok(());
+    }
+    // BETA test of signed-in downloads: `--dltest [video]` (fast way) or `--rectest [video]`
+    // (background recording + making the song file). Results in %TEMP%\nightstand-dltest.txt.
+    if matches!(args.first().map(String::as_str), Some("--dltest") | Some("--rectest")) {
+        let rec = args[0] == "--rectest";
+        let vid = args.get(1).cloned().unwrap_or_else(|| "fW3f7nK3sO8".into());
+        let out = std::env::temp_dir().join("nightstand-dltest.txt");
+        let mut lines = vec![];
+        let t0 = std::time::Instant::now();
+        if !rec {
+            lines.push(format!("check: {}", core::fastdl::check_now()));
+            match core::fastdl::stream(&vid) {
+                Some(s) => {
+                    let r = core::engine::engine().http.get(&s.url).header("User-Agent", &s.user_agent).header("Range", format!("bytes=0-{}", s.content_length.max(1) - 1)).send();
+                    let n = r.ok().and_then(|r| r.bytes().ok()).map(|b| b.len()).unwrap_or(0);
+                    lines.push(format!("fast: {} of {} bytes ({}) in {} ms", n, s.content_length, s.mime, t0.elapsed().as_millis()));
+                }
+                None => lines.push(format!("fast: failed: {}", core::fastdl::summary())),
+            }
+        } else {
+            match audio::web::record(&vid, &|| false) {
+                Ok((pcm, rate)) => {
+                    let wav = std::env::temp_dir().join("nightstand-rectest.wav");
+                    let m4a = wav.with_extension("m4a");
+                    let _ = core::fastdl::write_wav(&wav, &pcm, rate);
+                    let made = core::fastdl::wav_to_m4a(&wav, &m4a);
+                    lines.push(format!("recorded {} s at {} Hz in {} s; m4a: {:?} {} KB", pcm.len() / (rate as usize * 4), rate, t0.elapsed().as_secs(), made, std::fs::metadata(&m4a).map(|m| m.len() / 1024).unwrap_or(0)));
+                    let _ = std::fs::remove_file(&wav);
+                    let _ = std::fs::remove_file(&m4a);
+                }
+                Err(e) => lines.push(format!("record failed: {e}")),
+            }
+        }
+        lines.push(format!("health: {}", core::fastdl::summary()));
+        let _ = std::fs::write(&out, lines.join("\n"));
+        return Ok(());
+    }
+    // BETA test of saving while playing: `--keeptest [video]` plays it in page 0 and keeps it at the end.
+    if args.first().map(String::as_str) == Some("--keeptest") {
+        let vid = args.get(1).cloned().unwrap_or_else(|| "6RRPIBUFKD8".into());
+        let out = std::env::temp_dir().join("nightstand-dltest.txt");
+        let _ = std::fs::remove_file(&out);
+        core::fastdl::TEST_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
+        audio::web::load(0, &vid, true);
+        audio::web::keep(0, "__test__");
+        let t0 = std::time::Instant::now();
+        while !out.exists() && t0.elapsed().as_secs() < 480 {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+        if !out.exists() {
+            let _ = std::fs::write(&out, "nothing kept (read the downloads lines in the log)");
+        }
         return Ok(());
     }
     if args.first().map(String::as_str) == Some("--playtest") {
@@ -53,8 +129,10 @@ fn main() -> Result<(), slint::PlatformError> {
         core::commands::send_to_running(&cmd);
         return Ok(());
     }
+    core::debuglog::start();
     audio::smtc::start();
     core::offline::start();
+    core::signin_fresh::start();
     core::widget::start();
     // Look for a newer version once a day (only the installed app; test builds when pretending
     // to be an older version).
@@ -70,6 +148,44 @@ fn main() -> Result<(), slint::PlatformError> {
 }
 
 /// Checks that the saved settings and library can be read (prints counts only, never secrets).
+/// Test tones through the equalizer: how much each preset turns 62 Hz, 1 kHz and 8 kHz up or down.
+fn eq_test() {
+    use audio::eq;
+    let rate = 48000u32;
+    let tone = |hz: f64| -> Vec<[f32; 2]> {
+        (0..rate as usize)
+            .map(|i| {
+                let s = (0.2 * (2.0 * std::f64::consts::PI * hz * i as f64 / rate as f64).sin()) as f32;
+                [s, s]
+            })
+            .collect()
+    };
+    let rms = |b: &[[f32; 2]]| {
+        let tail = &b[b.len() / 2..];
+        (tail.iter().map(|f| (f[0] as f64).powi(2)).sum::<f64>() / tail.len() as f64).sqrt()
+    };
+    for preset in ["Flat", "Bass boost", "Treble boost", "Vocal"] {
+        let bands = eq::PRESETS.iter().find(|p| p.0 == preset).map(|p| p.1).unwrap_or_default();
+        eq::change_live(|e| {
+            e.on = true;
+            e.preset = preset.into();
+            e.bands = bands;
+            e.auto_preamp = false;
+            e.preamp_db = 0.0;
+            e.limiter = false;
+        });
+        let mut row = format!("{preset:>12}:");
+        for hz in [62.0, 1000.0, 8000.0] {
+            let mut p = eq::Processor::default();
+            let mut b = tone(hz);
+            let before = rms(&b);
+            p.process(&mut b, rate);
+            row += &format!("   {hz:>5} Hz {:+5.1} dB", 20.0 * (rms(&b) / before).log10());
+        }
+        println!("{row}");
+    }
+}
+
 fn self_test() {
     let prefs = core::prefs::Prefs::new();
     let store = core::store::Store::new();
@@ -175,13 +291,25 @@ fn audio_watch(secs: u64) {
 
 fn play_test() {
     let p = audio::player::player();
+    core::debuglog::start();
     audio::smtc::start();
+    p.mute_for_test();
     p.play();
     let secs = std::env::var("NS_PLAYTEST_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(45);
-    for _ in 0..secs {
+    // NS_PLAYTEST_BUTTONS=1: press pause, play and next instead of jumping to the song's end.
+    let buttons = std::env::var_os("NS_PLAYTEST_BUTTONS").is_some();
+    for i in 0..secs {
         std::thread::sleep(std::time::Duration::from_secs(1));
+        if buttons {
+            match i {
+                15 => { println!("-- pause"); p.pause(); }
+                20 => { println!("-- play"); p.play(); }
+                25 => { println!("-- next"); p.next(); }
+                _ => {}
+            }
+        }
         let n = p.now.get();
-        if n.is_playing && n.position_ms > 3000 && n.position_ms < 6000 && n.index == 0 { p.seek_to(n.duration_ms - 14000); }
+        if !buttons && n.is_playing && n.position_ms > 3000 && n.position_ms < 6000 && n.index == 0 { p.seek_to(n.duration_ms - 14000); }
         println!(
             "{} | playing={} buffering={} {}s/{}s [{}/{}]",
             n.track.map(|t| t.title).unwrap_or_default(),

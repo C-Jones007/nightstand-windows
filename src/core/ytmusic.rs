@@ -29,7 +29,8 @@ fn web_remix() -> Client {
         name: "WEB_REMIX",
         version: format!("1.{day}.01.00"),
         name_id: "67",
-        user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+        // The same browser name as the sign-in (Edge) and the sign-in refresh (see debuglog::web_ua).
+        user_agent: super::debuglog::web_ua(),
         host: "https://music.youtube.com/youtubei/v1",
         extra: vec![],
     }
@@ -89,6 +90,10 @@ pub struct YtMusic {
     /// Set when YouTube refuses every client with "confirm you're not a bot" (it blocks this
     /// internet connection for a while): (don't ask again before, blocks in a row).
     block: Mutex<Option<(Instant, u32)>>,
+    /// The last time a fresh visitor id was tried after a bot check (at most every 30 minutes).
+    fresh_visitor_at: Mutex<Option<Instant>>,
+    /// Why YouTube wouldn't give a video's audio, in plain words (for the red line and the log).
+    problems: Mutex<std::collections::HashMap<String, String>>,
 }
 
 static THUMB_SIZE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"=w\d+-h\d+").unwrap());
@@ -96,7 +101,18 @@ static DURATION: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^
 
 impl YtMusic {
     pub fn new(http: Http, prefs: Arc<Prefs>) -> Self {
-        YtMusic { http, prefs, last_winner: Mutex::new(None), visitor_data: Mutex::new(None), block: Mutex::new(None) }
+        // YouTube's visitor id for this PC, kept between app starts like a browser keeps its cookie:
+        // a new id for every start (or every song) looks like a bot.
+        let visitor = Some(prefs.yt_visitor()).filter(|v| !v.is_empty());
+        YtMusic {
+            http,
+            prefs,
+            last_winner: Mutex::new(None),
+            visitor_data: Mutex::new(visitor),
+            block: Mutex::new(None),
+            fresh_visitor_at: Mutex::new(None),
+            problems: Mutex::new(std::collections::HashMap::new()),
+        }
     }
 
     pub fn signed_in(&self) -> bool {
@@ -162,26 +178,48 @@ impl YtMusic {
                 .header("Referer", "https://music.youtube.com/")
                 .header("X-Goog-AuthUser", "0");
         }
+        let about = body.get("videoId").or_else(|| body.get("browseId")).and_then(Value::as_str).map(String::from);
+        let kind = if sid.is_some() { format!("{action} (signed in)") } else { action.to_string() };
+        let t0 = Instant::now();
         match req.send() {
             Ok(r) if r.status().is_success() => {
-                let v: Value = r.json().ok()?;
+                let code = r.status().as_u16();
+                let v: Value = match r.json() {
+                    Ok(v) => v,
+                    Err(e) => {
+                        super::debuglog::youtube(&kind, c.name, code, t0.elapsed().as_millis(), about.as_deref(), &format!("unreadable answer: {e}"));
+                        return None;
+                    }
+                };
                 let mut vd = self.visitor_data.lock().unwrap();
                 if vd.is_none() {
                     let found = v.get("responseContext").map(|rc| j::s(rc, "visitorData")).unwrap_or_default();
                     if !found.is_empty() {
+                        self.prefs.set_yt_visitor(&found);
                         *vd = Some(found);
                     }
                 }
+                drop(vd);
+                let ps = v.get("playabilityStatus");
+                let status = ps.map(|p| j::s(p, "status")).unwrap_or_default();
+                let answer = if action == "player" && !status.is_empty() && status != "OK" {
+                    format!("refused {status}: {}", ps.map(|p| j::s(p, "reason")).unwrap_or_default())
+                } else {
+                    "ok".into()
+                };
+                super::debuglog::youtube(&kind, c.name, code, t0.elapsed().as_millis(), about.as_deref(), &answer);
                 Some(v)
             }
             Ok(r) => {
                 let code = r.status().as_u16();
                 let text: String = r.text().unwrap_or_default().chars().take(300).collect();
                 log::w("YtMusic", format!("{action} ({}) HTTP {code}: {}", c.name, text.replace('\n', " ")));
+                super::debuglog::youtube(&kind, c.name, code, t0.elapsed().as_millis(), about.as_deref(), &format!("HTTP {code}"));
                 None
             }
             Err(e) => {
                 log::w("YtMusic", format!("{action} failed: {e}"));
+                super::debuglog::youtube(&kind, c.name, 0, t0.elapsed().as_millis(), about.as_deref(), &format!("no answer: {e}"));
                 None
             }
         }
@@ -511,30 +549,69 @@ impl YtMusic {
     /// A direct audio URL for video_id. AAC (m4a, itag 140) first, Opus (WebM) as the fallback.
     pub fn get_audio_stream(&self, video_id: &str) -> Option<AudioStream> {
         if self.blocked() {
-            return None; // asking now only makes YouTube's block last longer
+            // Asking now only makes YouTube's block last longer.
+            let mins = self.blocked_minutes();
+            self.set_problem(video_id, &format!("YouTube is blocking songs on this connection (bot check); next try in {mins} min"));
+            return None;
         }
         let (found, bot_check, _) = self.audio_stream_once(video_id);
         if found.is_some() || !bot_check {
+            if found.is_some() {
+                self.problems.lock().unwrap().remove(video_id);
+            }
             self.unblocked(found.is_some());
             return found;
         }
-        // YouTube asked to "confirm you're not a bot": that sticks to the visitor id we keep
-        // sending. Start again with a fresh one (that usually passes).
-        log::w("YtMusic", format!("bot check for {video_id}: trying again with a new visitor id"));
-        *self.visitor_data.lock().unwrap() = None;
-        let (found, _, all_bot) = self.audio_stream_once(video_id);
-        if found.is_some() {
-            self.unblocked(true);
-        } else if all_bot && !self.blocked() {
-            // Every kind of player was refused twice: YouTube is blocking this internet connection
-            // (all the PCs and phones on it). Stop asking for a while, longer each time.
+        // YouTube asked to "confirm you're not a bot". A fresh visitor id sometimes passes, but
+        // asking for one every song looks like a bot itself: at most once every 30 minutes.
+        let fresh_ok = {
+            let mut at = self.fresh_visitor_at.lock().unwrap();
+            let ok = at.map(|t| t.elapsed() > Duration::from_secs(30 * 60)).unwrap_or(true);
+            if ok {
+                *at = Some(Instant::now());
+            }
+            ok
+        };
+        if fresh_ok {
+            log::w("YtMusic", format!("bot check for {video_id}: trying once with a new visitor id"));
+            super::debuglog::error("bot-check", "trying once with a new visitor id", None, &[("video", video_id.into())]);
+            *self.visitor_data.lock().unwrap() = None;
+            self.prefs.set_yt_visitor("");
+            let (found, _, _) = self.audio_stream_once(video_id);
+            if found.is_some() {
+                self.problems.lock().unwrap().remove(video_id);
+                self.unblocked(true);
+                return found;
+            }
+        }
+        // Still refused: YouTube is blocking this internet connection (all the PCs and phones on it).
+        // Stop asking for a while, longer each time, instead of trying song after song.
+        if !self.blocked() {
             let mut b = self.block.lock().unwrap();
             let n = b.map(|x| x.1).unwrap_or(0) + 1;
             let mins = [2u64, 5, 10, 15][(n as usize - 1).min(3)];
             *b = Some((Instant::now() + Duration::from_secs(mins * 60), n));
-            log::w("YtMusic", format!("BLOCKED: YouTube wants every player to sign in (bot check), {n} time(s) in a row; not asking again for {mins} min"));
+            log::w("YtMusic", format!("BLOCKED: YouTube asked to sign in (bot check), {n} time(s) in a row; not asking again for {mins} min"));
+            drop(b);
+            super::debuglog::error(
+                "blocked",
+                &format!("YouTube asked to sign in (bot check); not asking again for {mins} min"),
+                None,
+                &[("video", video_id.into()), ("blocks_in_a_row", n.to_string()), ("yt_requests_this_hour", super::debuglog::requests_this_hour().to_string())],
+            );
+            // Songs now play through YouTube Music's web player: open it now, so it is ready.
+            crate::audio::web::warm_up();
         }
-        found
+        None
+    }
+
+    fn set_problem(&self, video_id: &str, why: &str) {
+        self.problems.lock().unwrap().insert(video_id.to_string(), why.to_string());
+    }
+
+    /// Why YouTube wouldn't give a video's audio, in plain words, if known.
+    pub fn problem_with(&self, video_id: &str) -> Option<String> {
+        self.problems.lock().unwrap().get(video_id).cloned()
     }
 
     /// True while YouTube is blocking songs from this internet connection (see get_audio_stream).
@@ -582,14 +659,30 @@ impl YtMusic {
             let status = res.get("playabilityStatus").map(|p| j::s(p, "status")).unwrap_or_default();
             if !status.is_empty() && status != "OK" {
                 let reason = res.get("playabilityStatus").map(|p| j::s(p, "reason")).unwrap_or_default();
-                bot_check |= status == "LOGIN_REQUIRED" || reason.contains("not a bot");
-                if reason.contains(" bot") {
+                // "Sign in to confirm your age" is about that one song, not a block.
+                let bot = reason.contains(" bot") || (status == "LOGIN_REQUIRED" && !reason.to_lowercase().contains("confirm your age"));
+                bot_check |= bot;
+                if bot {
                     bots += 1;
                 }
+                let why = if bot {
+                    "YouTube asked to sign in (bot check)".to_string()
+                } else {
+                    format!("YouTube said {}{}", status.to_lowercase().replace('_', " "), if reason.is_empty() { String::new() } else { format!(": {reason}") })
+                };
+                self.set_problem(video_id, &why);
                 log::w("YtMusic", format!("{}: {status} for {video_id}", c.name));
+                // The bot check is for this whole connection: the other player types get it too,
+                // and asking each of them only adds to the requests YouTube is counting.
+                if bot {
+                    break;
+                }
                 continue;
             }
-            let Some(Value::Array(formats)) = j::path(&res, &["streamingData", "adaptiveFormats"]) else { continue };
+            let Some(Value::Array(formats)) = j::path(&res, &["streamingData", "adaptiveFormats"]) else {
+                self.set_problem(video_id, &format!("YouTube gave no audio for it ({})", c.name));
+                continue;
+            };
             let audio = j::path(&res, &["playerConfig", "audioConfig"]);
             let bitrate = |f: &Value| j::l(f, "averageBitrate", j::l(f, "bitrate", 0));
             let mut cands: Vec<&Value> = formats
@@ -610,6 +703,7 @@ impl YtMusic {
                     mime: mime.split(';').next().unwrap_or("").to_string(),
                 };
                 if !self.playable(&stream) {
+                    self.set_problem(video_id, &format!("YouTube refused the audio link ({})", c.name));
                     continue;
                 }
                 let kbps = bitrate(f) / 1000;
@@ -662,8 +756,9 @@ impl YtMusic {
                 .map(|r| matches!(r.status().as_u16(), 200 | 206))
                 .unwrap_or(false)
         };
+        // One probe, of the end: the blocked links fail there too, and each probe is one more request YouTube counts.
         let len = s.content_length;
-        probe("0-1".into()) && (len <= 2 || probe(format!("{}-{}", len - 2, len - 1)))
+        if len > 2 { probe(format!("{}-{}", len - 2, len - 1)) } else { probe("0-1".into()) }
     }
 }
 

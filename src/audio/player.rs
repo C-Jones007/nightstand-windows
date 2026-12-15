@@ -3,8 +3,10 @@
 //! (equal-power curve), loudness leveling, sleep fade-out and alarm fade-in.
 
 use super::fetch;
+use super::web;
 use super::output::{self, SharedMixer, Song};
 use crate::core::engine::{engine, is_online, shuffled, Engine};
+use crate::core::debuglog;
 use crate::core::log;
 use crate::core::prop::Prop;
 use crate::core::track::{Source, Track};
@@ -33,11 +35,15 @@ struct DeckInfo {
     loading: bool,
     /// This deck's share of a crossfade (1 = full).
     xf: f64,
+    /// The song comes from YouTube Music's web player (web.rs) number = this deck, because the
+    /// normal way couldn't get its audio. Its sound arrives in live.
+    web: bool,
+    live: Option<Arc<web::Live>>,
 }
 
 impl Default for DeckInfo {
     fn default() -> Self {
-        DeckInfo { id: None, token: 0, loading: false, xf: 1.0 }
+        DeckInfo { id: None, token: 0, loading: false, xf: 1.0, web: false, live: None }
     }
 }
 
@@ -51,6 +57,8 @@ struct Inner {
     errors_in_a_row: i32,
     /// Paused because YouTube is blocking songs: start again by itself when the block ends.
     resume_when_unblocked: bool,
+    /// The queue is the downloaded songs, put on because YouTube can't be reached or is blocking.
+    downloads_queue: bool,
     own_since_similar: i32,
     /// Some(start, from deck, to deck, next index) while crossfading.
     crossfade: Option<(Instant, usize, usize)>,
@@ -99,6 +107,7 @@ impl Player {
                 repeat_one: false,
                 errors_in_a_row: 0,
                 resume_when_unblocked: false,
+                downloads_queue: false,
                 own_since_similar: 0,
                 crossfade: None,
                 master,
@@ -120,6 +129,11 @@ impl Player {
     pub fn queue(&self) -> Vec<Track> {
         self.inner.lock().unwrap().queue.clone()
     }
+    /// True while the queue is the downloaded songs put on because YouTube can't be reached.
+    pub fn playing_downloads(&self) -> bool {
+        self.inner.lock().unwrap().downloads_queue
+    }
+
     pub fn index(&self) -> i32 {
         self.inner.lock().unwrap().index
     }
@@ -132,6 +146,7 @@ impl Player {
         let mut g = self.inner.lock().unwrap();
         self.cancel_crossfade(&mut g);
         g.queue = tracks;
+        g.downloads_queue = false;
         g.repeat_one = false;
         if g.queue.is_empty() {
             g.index = -1;
@@ -177,6 +192,7 @@ impl Player {
     fn load_at(self: &Arc<Self>, mut g: std::sync::MutexGuard<'_, Inner>, i: usize, play: bool) {
         g.index = i as i32;
         let t = g.queue[i].clone();
+        debuglog::info("song", "now loading", Some(&t), &[("queue_position", format!("{}/{}", i + 1, g.queue.len()))]);
         let a = g.active;
         self.load_deck(&mut g, a, &t, play);
         g.play_when_ready = play;
@@ -188,7 +204,10 @@ impl Player {
     /// Puts a song on a deck: fetched into memory on a worker thread, then decoded as it plays.
     fn load_deck(self: &Arc<Self>, g: &mut Inner, deck: usize, t: &Track, play: bool) {
         let token = self.tokens.fetch_add(1, Ordering::Relaxed);
-        g.decks[deck] = DeckInfo { id: Some(t.id()), token, loading: true, xf: g.decks[deck].xf };
+        if g.decks[deck].web {
+            web::stop(deck);
+        }
+        g.decks[deck] = DeckInfo { id: Some(t.id()), token, loading: true, xf: g.decks[deck].xf, web: false, live: None };
         {
             let mut m = self.mixer.lock().unwrap();
             m.decks[deck].song = None;
@@ -201,6 +220,8 @@ impl Player {
         let (me, id, title) = (self.clone(), t.id(), t.title.clone());
         spawn(move || {
             let song = fetch::fetch(&me.engine, &id).ok_or_else(|| "couldn't get the audio".to_string()).and_then(|f| Song::open(f.data, &f.ext, f.duration_ms));
+            // Found before taking the lock (it may have to search YouTube Music).
+            let web_vid = if song.is_err() && web::usable() { me.engine.web_video_id(&id) } else { None };
             let mut g = me.inner.lock().unwrap();
             if g.decks[deck].token != token {
                 return; // a newer song took this deck meanwhile
@@ -222,6 +243,24 @@ impl Player {
                     me.apply_volumes();
                     me.publish();
                 }
+                Err(why) if web_vid.is_some() => {
+                    // YouTube wouldn't give the audio (often its bot check on this connection):
+                    // YouTube Music's own web player, signed in, still plays it. Its sound comes
+                    // here and plays like any song once some has arrived (see web_step).
+                    let vid = web_vid.unwrap_or_default();
+                    let play = if deck == g.active { g.play_when_ready || play } else { true };
+                    g.decks[deck].loading = true;
+                    g.decks[deck].web = true;
+                    g.decks[deck].live = Some(web::load(deck, &vid, play));
+                    // Save while playing (BETA): a wanted song heard to the end becomes a download.
+                    if crate::core::offline::offline().wants(&id) {
+                        web::keep(deck, &id);
+                    }
+                    drop(g);
+                    log::i("Player", format!("{title}: {why}; playing it through YouTube Music's web player"));
+                    debuglog::info("web-player", &format!("{why}; playing it through YouTube Music's web player"), me.engine.track_of(Some(&id)).as_ref(), &[]);
+                    me.publish();
+                }
                 Err(why) => {
                     let active = deck == g.active;
                     drop(g);
@@ -234,6 +273,11 @@ impl Player {
     }
 
     fn stop_deck(&self, g: &mut Inner, deck: usize) {
+        if g.decks[deck].web {
+            web::stop(deck);
+            g.decks[deck].web = false;
+            g.decks[deck].live = None;
+        }
         g.decks[deck].id = None;
         g.decks[deck].loading = false;
         g.decks[deck].token = self.tokens.fetch_add(1, Ordering::Relaxed);
@@ -398,6 +442,10 @@ impl Player {
     fn on_ended(self: &Arc<Self>) {
         let mut g = self.inner.lock().unwrap();
         let a = g.active;
+        // A crossfade is waiting for the next song: it takes over when that is ready.
+        if g.crossfade.is_some_and(|c| c.1 == a) {
+            return;
+        }
         let title = self.engine.track_of(g.decks[a].id.as_deref()).map(|t| t.title).unwrap_or_default();
         log::i("Player", format!("ended {title}"));
         if g.repeat_one {
@@ -423,28 +471,51 @@ impl Player {
 
     fn on_failed(self: &Arc<Self>, title: &str, id: &str, why: &str) {
         log::w("Player", format!("couldn't play {title}: {why}"));
+        let track = self.engine.track_of(Some(id));
+        // Why, in plain words: what YouTube said, else what the player said.
+        let why = self.engine.problem_for(id).unwrap_or_else(|| why.to_string());
+        let (pos, count, errors) = {
+            let g = self.inner.lock().unwrap();
+            (g.index + 1, g.queue.len(), g.errors_in_a_row + 1)
+        };
+        debuglog::error(
+            "song-failed",
+            &why,
+            track.as_ref(),
+            &[("queue_position", format!("{pos}/{count}")), ("errors_in_a_row", errors.to_string()), ("youtube_blocked", self.engine.yt.blocked().to_string())],
+        );
         self.engine.forget_stream(Some(id));
+        // Downloaded songs to fall back on: only ones from the list you chose (a mood, playlist,
+        // album or artist), never your whole library mixed in. With no list, any download.
+        let in_list = self.engine.active_playlist.get().is_some();
+        let downloads = || -> Vec<Track> {
+            let Some(off) = self.engine.offline.get() else { return vec![] };
+            let queued: std::collections::HashSet<String> = self.queue().iter().map(Track::id).collect();
+            shuffled(&off.tracks().into_iter().filter(|t| !in_list || queued.contains(&t.id())).collect::<Vec<_>>())
+        };
         if !is_online() {
-            if let Some(off) = self.engine.offline.get() {
-                let t = off.tracks();
-                if !t.is_empty() {
-                    self.set_queue(shuffled(&t), 0, true);
-                    return;
-                }
+            let t = downloads();
+            if !t.is_empty() {
+                self.engine.report_problem(format!("No internet: playing {} downloaded songs from this list", t.len()));
+                debuglog::info("offline", &format!("playing {} downloaded songs", t.len()), None, &[("only_this_list", in_list.to_string())]);
+                self.set_queue(t, 0, true);
+                self.inner.lock().unwrap().downloads_queue = true;
+                return;
             }
         }
         // YouTube is blocking songs from this internet connection: every song would fail the same
         // way, and skipping through them only makes the block last longer. Play the downloaded
-        // songs if there are any, else pause and try again by itself when the block ends.
+        // songs from this list if there are any, else pause and try again by itself when the block ends.
         if self.engine.yt.blocked() {
-            if let Some(off) = self.engine.offline.get() {
-                let t = off.tracks();
-                if !t.is_empty() {
-                    log::w("Player", "YouTube is blocking songs: playing the downloaded ones");
-                    self.engine.status.set("YouTube is blocking songs on this internet connection right now. Playing your downloaded songs.".into());
-                    self.set_queue(shuffled(&t), 0, true);
-                    return;
-                }
+            let t = downloads();
+            if !t.is_empty() {
+                log::w("Player", "YouTube is blocking songs: playing the downloaded ones");
+                self.engine.report_problem(format!("Couldn't play “{title}”: {why}. Playing the {} downloaded songs from this list.", t.len()));
+                self.engine.status.set("YouTube is blocking songs on this internet connection right now. Playing your downloaded songs.".into());
+                debuglog::info("block-guard", &format!("playing {} downloaded songs", t.len()), None, &[("only_this_list", in_list.to_string())]);
+                self.set_queue(t, 0, true);
+                self.inner.lock().unwrap().downloads_queue = true;
+                return;
             }
             let mut g = self.inner.lock().unwrap();
             g.play_when_ready = false;
@@ -452,23 +523,34 @@ impl Player {
             g.resume_when_unblocked = true;
             drop(g);
             let mins = self.engine.yt.blocked_minutes().max(1);
+            self.engine.report_problem(format!("Paused: YouTube is blocking songs on this internet connection (bot check). Trying again by itself in {mins} min, or press play."));
             self.engine.status.set(format!("YouTube is blocking songs on this internet connection right now. Trying again by itself in {mins} min, or press play."));
+            debuglog::info("block-guard", &format!("paused, trying again in {mins} min"), None, &[]);
             self.publish();
             return;
         }
-        // A song YouTube won't serve shouldn't stop the music: skip it (give up after 8 in a row).
+        // One song YouTube won't serve shouldn't stop the music: skip it. Two in a row means
+        // something bigger is wrong; skipping on only adds requests, so pause and say why.
         let mut g = self.inner.lock().unwrap();
         g.errors_in_a_row += 1;
-        if g.errors_in_a_row <= 8 && g.index + 1 < g.queue.len() as i32 {
+        if g.errors_in_a_row <= 2 && g.index + 1 < g.queue.len() as i32 {
             let i = (g.index + 1) as usize;
+            self.engine.report_problem(format!("Skipped “{title}”: {why}"));
+            debuglog::info("skip", "skipping to the next song", track.as_ref(), &[]);
             self.load_at(g, i, true);
         } else {
             // Giving up: show it as paused (not a pause button with nothing playing) and say why.
-            let many = g.errors_in_a_row > 8;
+            let many = g.errors_in_a_row > 2;
             g.play_when_ready = false;
             g.errors_in_a_row = 0;
             drop(g);
+            self.engine.report_problem(if many {
+                format!("Paused after songs failed in a row. Last one, “{title}”: {why}. Press play to try again.")
+            } else {
+                format!("Couldn't play “{title}”: {why}")
+            });
             self.engine.status.set(if many { "YouTube isn't letting songs play right now. Press play to try again in a minute.".into() } else { format!("Couldn't play “{title}”") });
+            debuglog::info("paused", if many { "paused after songs failed in a row" } else { "end of the list" }, track.as_ref(), &[]);
             self.publish();
         }
     }
@@ -477,6 +559,9 @@ impl Player {
     fn watch(self: Arc<Self>) {
         let mut last_publish = Instant::now();
         let mut last_block_check = Instant::now();
+        let mut quiet_since: Option<Instant> = None;
+        // The first lookups wait 5 quiet minutes after start, not at once (see Engine::polite_lookup).
+        let mut lookups_kicked = Instant::now().checked_sub(Duration::from_secs(1800)).unwrap_or_else(Instant::now);
         loop {
             std::thread::sleep(Duration::from_millis(100));
             // Paused by a YouTube block that has ended: try the song again.
@@ -485,8 +570,27 @@ impl Player {
                 let resume = self.inner.lock().unwrap().resume_when_unblocked;
                 if resume && !self.engine.yt.blocked() {
                     log::i("Player", "YouTube block should be over: trying the song again");
+                    debuglog::info("block-guard", "block should be over: trying the song again", None, &[]);
                     self.play();
                 }
+                self.engine.clear_old_problem();
+                // Quiet for 5 minutes: carry on with the mood lookups (they stop again when music plays).
+                let busy = { let g = self.inner.lock().unwrap(); g.play_when_ready || g.crossfade.is_some() };
+                self.engine.music_playing.store(busy, Ordering::Relaxed);
+                if busy {
+                    quiet_since = None;
+                } else if quiet_since.is_none() {
+                    quiet_since = Some(Instant::now());
+                } else if quiet_since.map(|q| q.elapsed() > Duration::from_secs(300)).unwrap_or(false)
+                    && lookups_kicked.elapsed() > Duration::from_secs(1800)
+                {
+                    lookups_kicked = Instant::now();
+                    let e = self.engine.clone();
+                    spawn(move || e.build_genres(false));
+                }
+            }
+            for d in 0..2 {
+                self.web_step(d);
             }
             // Songs that ran out.
             let ended: Vec<usize> = {
@@ -528,10 +632,68 @@ impl Player {
             if g.crossfade.is_some() || fade_ms <= 0 || g.repeat_one || !playing || d <= 0 || d < fade_ms * 2 || g.index + 1 >= g.queue.len() as i32 {
                 continue;
             }
-            if d - pos <= fade_ms + 500 {
+            // From the web player the next song needs a few seconds to start: begin sooner.
+            let lead = if self.engine.yt.blocked() { 4500 } else { 500 };
+            if d - pos <= fade_ms + lead {
                 self.crossfade_to(&mut g);
             }
         }
+    }
+
+    /// A deck playing from the web player: puts its song on once sound has come, keeps the page
+    /// playing or paused with the deck, and takes the song's length from the page.
+    fn web_step(self: &Arc<Self>, d: usize) {
+        let mut g = self.inner.lock().unwrap();
+        if !g.decks[d].web {
+            return;
+        }
+        let st = web::state(d);
+        if g.decks[d].loading {
+            if let Some(why) = st.failed {
+                g.decks[d].loading = false;
+                g.decks[d].web = false;
+                g.decks[d].live = None;
+                web::stop(d);
+                let (active, id) = (d == g.active, g.decks[d].id.clone().unwrap_or_default());
+                drop(g);
+                if active {
+                    let title = self.engine.track_of(Some(&id)).map(|t| t.title).unwrap_or_default();
+                    self.on_failed(&title, &id, &why);
+                }
+                return;
+            }
+            let ready = g.decks[d].live.clone().filter(|l| l.rate.load(Ordering::Relaxed) > 0 && l.buffered_ms() >= 250);
+            let want = if d == g.active { g.play_when_ready } else { true };
+            if let Some(l) = ready {
+                g.decks[d].loading = false;
+                {
+                    let mut m = self.mixer.lock().unwrap();
+                    m.decks[d].song = Some(Song::live(d, l, st.duration_ms));
+                    m.decks[d].just_ended = false;
+                    m.decks[d].playing = want;
+                    if d == g.active {
+                        m.flush = true;
+                    }
+                }
+                drop(g);
+                self.apply_volumes();
+                self.publish();
+            } else {
+                web::set_play(d, want);
+            }
+            return;
+        }
+        drop(g);
+        let playing = {
+            let mut m = self.mixer.lock().unwrap();
+            if let Some(s) = m.decks[d].song.as_mut().filter(|s| s.is_live()) {
+                if st.duration_ms > 0 {
+                    s.duration_ms = st.duration_ms;
+                }
+            }
+            m.decks[d].playing
+        };
+        web::set_play(d, playing);
     }
 
     // ---- Crossfade -----------------------------------------------------------------------
@@ -645,9 +807,13 @@ impl Player {
                 }
                 me.engine.group_done.store(true, Ordering::Relaxed);
             } else if !is_online() {
+                // No internet: no similar songs; keep going with the downloaded ones (from the chosen
+                // list only, when there is one).
                 if left <= 2 {
                     if let Some(off) = me.engine.offline.get() {
-                        me.add_to_queue(shuffled(&off.tracks()));
+                        let queued: std::collections::HashSet<String> = me.queue().iter().map(Track::id).collect();
+                        let in_list = active.is_some();
+                        me.add_to_queue(shuffled(&off.tracks().into_iter().filter(|t| !in_list || queued.contains(&t.id())).collect::<Vec<_>>()));
                     }
                 }
                 return;

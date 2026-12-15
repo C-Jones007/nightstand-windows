@@ -119,6 +119,10 @@ impl Prefs {
     pub fn spotify_sp_dc(&self) -> Option<String> { self.get_secret("sp_dc") }
     pub fn set_spotify_sp_dc(&self, v: Option<&str>) { self.set_secret("sp_dc", v) }
 
+    // YouTube's visitor id for this PC (not a secret: it names the device, like a browser cookie).
+    s_pref!(yt_visitor, set_yt_visitor, "yt_visitor", "");
+    // Mood lookups asked of YouTube today: "YYYY-MM-DD:count" (at most a few hundred a day).
+    s_pref!(mood_lookups, set_mood_lookups, "mood_lookups", "");
     s_pref!(theme, set_theme, "theme", "Ember");
     // What was used before a seasonal (or code-only) colour theme / clock picture, to go back to.
     s_pref!(theme_before, set_theme_before, "theme_before", "");

@@ -58,6 +58,9 @@ export global SettingsState {
     in property <bool> windows-widgets-on;
     in property <bool> use-24h;
     in property <bool> offline-on;
+    in property <string> downloads-health;
+    in property <string> downloads-check;
+    in property <bool> downloads-checking;
     in property <string> offline-text;
     in property <string> offline-hours;
     in property <[string]> offline-hour-options;
@@ -98,6 +101,7 @@ export global SettingsState {
     callback offline-default-dir();
     callback offline-open-dir();
     callback offline-copy-to();
+    callback check-downloads();
     // alarm?, what ("on", "hour", "minute", "day", "fade", "playlist"), value (on/off, step or day index)
     callback schedule(bool, string, int);
     // what ("on", "start", "end", "level", "fade"), value
@@ -1055,6 +1059,24 @@ export component SettingsPage inherits Rectangle {
                     color: Theme.text.with-alpha(0.85);
                     font-size: 14px;
                     wrap: word-wrap;
+                }
+                if SettingsState.offline-on: VerticalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: SettingsState.downloads-health;
+                        color: Theme.text.with-alpha(0.85);
+                        font-size: 14px;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        FlatButton {
+                            text: SettingsState.downloads-checking ? "Checking…" : "Check downloads now";
+                            enabled: !SettingsState.downloads-checking;
+                            clicked => { SettingsState.check-downloads(); }
+                        }
+                    }
+                    if SettingsState.downloads-check != "": Info { text: SettingsState.downloads-check; }
                 }
                 Info { text: "Keeps your liked songs on this computer and plays them when there's no internet. A new set is picked every week and last week's songs are deleted. One hour is about 60–70 MB."; }
                 if SettingsState.offline-on: VerticalLayout {

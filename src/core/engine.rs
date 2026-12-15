@@ -62,9 +62,15 @@ pub struct Engine {
     building_genres: AtomicBool,
     /// The playing group has played through (similar songs or the next group follow).
     pub group_done: AtomicBool,
+    /// Beta: why the last song was skipped or couldn't play (red line under the song), and when.
+    pub problem: Prop<String>,
+    problem_at: Mutex<Option<Instant>>,
+    no_match: Mutex<HashMap<String, String>>,
+    /// True while music is playing or meant to (the mood lookups wait for it to stop). Set by the player.
+    pub music_playing: AtomicBool,
 }
 
-static ENGINE: OnceLock<Arc<Engine>> = OnceLock::new();
+pub(crate) static ENGINE: OnceLock<Arc<Engine>> = OnceLock::new();
 
 /// The one engine (made on first use).
 pub fn engine() -> &'static Arc<Engine> {
@@ -146,6 +152,10 @@ impl Engine {
             prefetching_playlists: AtomicBool::new(false),
             building_genres: AtomicBool::new(false),
             group_done: AtomicBool::new(false),
+            problem: Prop::new(String::new()),
+            problem_at: Mutex::new(None),
+            no_match: Mutex::new(HashMap::new()),
+            music_playing: AtomicBool::new(false),
             store,
             http,
             prefs,
@@ -310,6 +320,9 @@ impl Engine {
         if let Some(c) = self.playlist_cache.lock().unwrap().get(&p.id) {
             return c.clone();
         }
+        if p.id.starts_with("search:") {
+            return vec![]; // an artist or album from Search: only kept in memory
+        }
         let online = if is_online() {
             if p.from_spotify { self.spotify.playlist_tracks(p.source_id(), 1000) } else { self.yt.playlist_tracks(p.source_id(), 1000) }
         } else {
@@ -382,11 +395,58 @@ impl Engine {
             if let Some(name) = p.id.strip_prefix("genre:") {
                 return self.group_queue(name);
             }
-            if let Some(l) = self.playlist_cache.lock().unwrap().get(&p.id) {
-                return shuffled(l);
+            // A chosen list only ever refills with its own songs, never your whole library.
+            let l = shuffled(&self.playlist_tracks(&p));
+            if l.is_empty() {
+                super::debuglog::error("queue", "couldn't read the chosen list again to refill the queue", None, &[]);
             }
+            return l;
         }
         self.shuffled_library().into_iter().take(25).collect()
+    }
+
+    /// Plays an artist's or album's songs from Search as a list of its own: only those songs, then
+    /// those songs again (no similar songs, none of your favourites mixed in).
+    pub fn choose_songs(&self, name: &str, art: Option<String>, tracks: &[Track]) -> Playlist {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(name, &mut h);
+        let pl = Playlist { id: format!("search:{:x}", std::hash::Hasher::finish(&h)), name: name.into(), art, info: String::new(), from_spotify: false };
+        for t in tracks {
+            self.remember(t);
+        }
+        self.playlist_cache.lock().unwrap().insert(pl.id.clone(), tracks.to_vec());
+        self.group_done.store(false, Ordering::Relaxed);
+        self.active_playlist.set(Some(pl.clone()));
+        super::debuglog::info("list-chosen", &format!("artist or album from Search: {} songs", tracks.len()), None, &[("name", name.into())]);
+        pl
+    }
+
+    // ---- Problems shown on screen (beta) ---------------------------------------------------
+
+    /// Why a song couldn't be played, in plain words, if known.
+    pub fn problem_for(&self, id: &str) -> Option<String> {
+        if let Some(p) = self.no_match.lock().unwrap().get(id) {
+            return Some(p.clone());
+        }
+        let t = self.track_of(Some(id))?;
+        let vid = self.found_video.lock().unwrap().get(id).cloned().or(t.video_id)?;
+        self.yt.problem_with(&vid)
+    }
+
+    /// Shows text in red under the song for 3 minutes (see clear_old_problem).
+    pub fn report_problem(&self, text: String) {
+        *self.problem_at.lock().unwrap() = Some(Instant::now());
+        self.problem.set(text);
+    }
+
+    /// Called every few seconds: hides the red line 3 minutes after it was shown.
+    pub fn clear_old_problem(&self) {
+        let mut at = self.problem_at.lock().unwrap();
+        if at.map(|t| t.elapsed() > Duration::from_secs(180)).unwrap_or(false) {
+            *at = None;
+            drop(at);
+            self.problem.set(String::new());
+        }
     }
 
     /// Your library on shuffle; with no internet, the downloaded songs instead.
@@ -474,8 +534,11 @@ impl Engine {
         // Radio for each liked song not looked up yet.
         let todo: Vec<Track> = self.library.get().into_iter().filter(|t| !radios.contains_key(&t.id())).collect();
         let mut done = 0;
+        if !todo.is_empty() {
+            super::debuglog::info("mood-lookups", &format!("start: {} songs to ask about, {} lookups left today", todo.len(), self.mood_lookups_left()), None, &[]);
+        }
         for t in &todo {
-            if !is_online() {
+            if !self.polite_lookup() {
                 break;
             }
             let found = self.found_video.lock().unwrap().get(&t.id()).cloned();
@@ -491,10 +554,9 @@ impl Engine {
             if done % 25 == 0 {
                 self.store.save_radios(&radios);
             }
-            if done % 100 == 0 {
+            if done % 50 == 0 {
                 placed = self.sort_groups(&radios, &related);
             }
-            std::thread::sleep(Duration::from_millis(1000));
         }
         self.store.save_radios(&radios);
         // "Fans might also like" for each artist of the liked songs.
@@ -508,7 +570,7 @@ impl Engine {
         }
         let mut artists_done = 0;
         for a in &artists {
-            if !is_online() {
+            if !self.polite_lookup() {
                 break;
             }
             let Some(rel) = self.yt.related_artists(a) else { continue };
@@ -517,11 +579,11 @@ impl Engine {
             if artists_done % 25 == 0 {
                 self.store.save_related(&related);
             }
-            std::thread::sleep(Duration::from_millis(1000));
         }
         self.store.save_related(&related);
         if done > 0 || artists_done > 0 {
             placed = self.sort_groups(&radios, &related);
+            super::debuglog::info("mood-lookups", &format!("stopped: asked about {done} songs and {artists_done} artists, {} lookups left today", self.mood_lookups_left()), None, &[]);
         }
         log::i(
             "Engine",
@@ -534,6 +596,41 @@ impl Engine {
         );
         self.building_genres.store(false, Ordering::Relaxed);
         self.genres_busy.set(false);
+    }
+
+    /// Before each mood lookup: waits until it's polite to ask YouTube again, or says to stop for now.
+    /// Lookups happen only while no music is playing (each one adds to what YouTube counts while a
+    /// song is being asked for), never while YouTube is blocking, at most MOOD_LOOKUPS_A_DAY a day,
+    /// and 6–12 seconds apart. The moods fill in over a few days instead of half an hour; the
+    /// starter artists sort most songs at once anyway. The player starts them again once it has
+    /// been quiet for 5 minutes.
+    fn polite_lookup(&self) -> bool {
+        // Never in the app's first 5 minutes: starting the app (and its sync) asks YouTube enough already.
+        static STARTED: LazyLock<Instant> = LazyLock::new(Instant::now);
+        let stop = || {
+            !is_online() || STARTED.elapsed() < Duration::from_secs(300) || self.yt.blocked() || self.mood_lookups_left() <= 0 || self.music_playing.load(Ordering::Relaxed)
+        };
+        if stop() {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(6000 + fastrand::u64(0..6000)));
+        if stop() {
+            return false;
+        }
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let used = self.mood_lookups_used(&today);
+        self.prefs.set_mood_lookups(&format!("{today}:{}", used + 1));
+        true
+    }
+
+    fn mood_lookups_used(&self, today: &str) -> i64 {
+        let v = self.prefs.mood_lookups();
+        v.strip_prefix(&format!("{today}:")).and_then(|n| n.parse().ok()).unwrap_or(0)
+    }
+
+    fn mood_lookups_left(&self) -> i64 {
+        const MOOD_LOOKUPS_A_DAY: i64 = 300;
+        MOOD_LOOKUPS_A_DAY - self.mood_lookups_used(&chrono::Local::now().format("%Y-%m-%d").to_string())
     }
 
     // ---- Search --------------------------------------------------------------------------
@@ -571,21 +668,38 @@ impl Engine {
     }
 
     pub fn resolve_online(&self, id: &str) -> Option<AudioStream> {
-        let t = self.track_of(Some(id))?;
-        let Some(vid) = self.audio_video_id(&t) else {
-            log::w("Engine", format!("no YouTube match for {}", t.title));
+        let Some(t) = self.track_of(Some(id)) else {
+            self.no_match.lock().unwrap().insert(id.into(), "The app lost track of this song".into());
             return None;
         };
+        let Some(vid) = self.audio_video_id(&t) else {
+            log::w("Engine", format!("no YouTube match for {}", t.title));
+            let why = if self.yt.blocked() { "YouTube is blocking searches on this connection (bot check)" } else { "No match for it on YouTube" };
+            self.no_match.lock().unwrap().insert(id.into(), why.into());
+            return None;
+        };
+        self.no_match.lock().unwrap().remove(id);
         if let Some((s, at)) = self.streams.lock().unwrap().get(&vid) {
             if at.elapsed() < Duration::from_secs(3 * 3600) {
                 self.gains.lock().unwrap().insert(id.into(), s.gain_db);
                 return Some(s.clone());
             }
         }
-        let s = self.yt.get_audio_stream(&vid)?;
+        // Signed out refused (YouTube's bot check): BETA, the signed-in fast way (see fastdl.rs).
+        let s = match self.yt.get_audio_stream(&vid) {
+            Some(s) => s,
+            None if self.yt.signed_in() => super::fastdl::stream(&vid)?,
+            None => return None,
+        };
         self.streams.lock().unwrap().insert(vid, (s.clone(), Instant::now()));
         self.gains.lock().unwrap().insert(id.into(), s.gain_db);
         Some(s)
+    }
+
+    /// The YouTube video to play a track in YouTube Music's web player. Blocks.
+    pub fn web_video_id(&self, id: &str) -> Option<String> {
+        let t = self.track_of(Some(id))?;
+        self.audio_video_id(&t)
     }
 
     /// Looks up a song's audio link ahead of time. Blocks.

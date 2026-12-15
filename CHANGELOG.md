@@ -3,6 +3,50 @@
 All changes to Nightstand Player for Windows, newest first. Downloads are on the
 [releases page](https://github.com/C-Jones007/nightstand-windows/releases).
 
+## 2026-12-15 03:00 (1.3.4)
+
+- New: everything tested in the 1.3.1 beta is now in the main app.
+- New: downloads work again while signed in to YouTube Music.
+- Improved: songs play directly again instead of through the web page.
+- Improved: Settings says plainly whether downloads work, and why not.
+
+## 2026-12-15 01:10 (1.3.1 beta)
+
+- New (beta): downloads work again while signed in to YouTube Music.
+- Improved (beta): songs play directly again instead of through the web page.
+- New (beta): songs you play to the end are kept as downloads.
+- New (beta): when needed, songs are recorded quietly in the background.
+- New (beta): Settings says plainly whether downloads work, and why not.
+- New (beta): a "Check downloads now" button tests downloads at once.
+- Improved (beta): fixes from YouTube changes are picked up automatically.
+- Fixed (beta): songs played to the end are now kept reliably.
+- Improved (beta): free accounts get a clear reason, and recording takes over.
+
+## 2026-12-14 14:55 (1.3.1 beta)
+
+- Fixed: moods, artists and albums now play only their own songs.
+- Fixed: songs no longer skip one after another; it pauses instead.
+- Fixed: when YouTube blocks, only downloads from your chosen list play.
+- Improved: the app asks YouTube far less, avoiding "not a bot" checks.
+- Improved: moods are worked out slowly, never right after starting.
+- Improved: your sign-in now always looks like the same browser.
+- New (beta): a red note under the song says why it failed.
+- New (beta): a daily troubleshooting log is kept on this PC.
+- New (beta): bug reports now include the troubleshooting log.
+
+## 2026-12-09 (1.3.1 beta: 1.2.7 player with the tested new features)
+
+- New: built on 1.2.7's player, with the features that passed testing added back: moods, the "not a bot" fix, the block guard and the web player.
+- New: your YouTube Music and Spotify sign-ins are kept fresh (a minute after start, then every 6 hours), so you don't have to sign in again.
+
+## 2026-12-08 21:30
+
+- New: when YouTube won't give a song's sound (like its "confirm you're not a bot" block), the song now plays in YouTube Music's own web player, hidden, using your YouTube Music sign-in. Its sound goes through Nightstand, so play, pause, next, seek, volume, crossfade, the EQ and the sound bars all work. Next takes about a second.
+
+## 2026-12-08 19:05
+
+- Fixed: songs played from your downloads now say "From your downloaded songs" (they said the mood or playlist).
+
 ## 2026-12-08 17:40 (version 1.3.2)
 
 - Fixed: when YouTube blocks songs on your internet connection, the app no longer skips through song after song; it plays your downloaded songs, or pauses, says why and tries again by itself.
