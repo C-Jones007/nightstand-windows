@@ -98,6 +98,10 @@ export component FlatButton inherits Rectangle {
 export component Bar inherits Rectangle {
     in-out property <float> value;
     in property <float> shown: value;
+    // Colours: the groove, the filled part and the knob (the bottom bar gives the skin's).
+    in property <color> track: Theme.muted.with-alpha(0.3);
+    in property <color> fill: Theme.accent;
+    in property <color> knob: Theme.text;
     callback moved(float);
     callback released(float);
     height: 18px;
@@ -106,12 +110,12 @@ export component Bar inherits Rectangle {
         y: (parent.height - 4px) / 2;
         height: 4px;
         border-radius: 2px;
-        background: Theme.muted.with-alpha(0.3);
+        background: track;
         Rectangle {
             x: 0;
             width: parent.width * max(0, min(1, dragging ? value : shown));
             border-radius: 2px;
-            background: Theme.accent;
+            background: fill;
         }
     }
     Rectangle {
@@ -120,7 +124,7 @@ export component Bar inherits Rectangle {
         border-radius: 6px;
         x: parent.width * max(0, min(1, dragging ? value : shown)) - 6px;
         y: (parent.height - 12px) / 2;
-        background: Theme.text;
+        background: knob;
         visible: ta.has-hover || dragging;
     }
     ta := TouchArea {

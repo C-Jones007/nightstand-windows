@@ -12,6 +12,17 @@ export global SkinState {
     in property <color> text;
     in property <color> accent;
     in property <color> on-accent;
+    // The bottom player bar in the skin's look.
+    out property <brush> bar-bg: kind == "" ? Theme.rail
+        : kind == "AMP" ? @linear-gradient(180deg, #4A4A64 0%, #26263A 100%)
+        : kind == "WHEEL" ? @linear-gradient(180deg, #F6F7F9 0%, #C9CACF 100%)
+        : @linear-gradient(180deg, surface.brighter(18%) 0%, surface 100%);
+    out property <color> bar-edge: kind == "" ? Theme.muted.with-alpha(0.15) : kind == "AMP" ? #D8C57A : kind == "WHEEL" ? #8E8F96 : accent.with-alpha(0.55);
+    out property <color> bar-text: kind == "" ? Theme.text : kind == "AMP" ? #2BE36B : kind == "WHEEL" ? #15161A : text;
+    out property <color> bar-muted: kind == "" ? Theme.muted : kind == "AMP" ? #D8C57A : kind == "WHEEL" ? #5A606A : text.with-alpha(0.72);
+    out property <color> bar-fill: kind == "" ? Theme.accent : kind == "AMP" ? #2BE36B : kind == "WHEEL" ? #2A6ED0 : accent;
+    out property <color> bar-track: kind == "" ? Theme.muted.with-alpha(0.3) : kind == "AMP" ? #0A0A12 : kind == "WHEEL" ? #FFFFFF : text.with-alpha(0.22);
+    out property <color> bar-knob: kind == "" ? Theme.text : kind == "AMP" ? #F0E09A : kind == "WHEEL" ? #2A6ED0 : text;
     callback resized(length, length);
     // kind: 0 down, 1 move (while held), 2 up
     callback pointer(int, length, length);

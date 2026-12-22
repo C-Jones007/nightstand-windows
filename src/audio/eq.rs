@@ -324,3 +324,8 @@ mod tests {
         assert!(h.gain_db(1000.0, 48000.0).abs() < 0.05);
     }
 }
+
+/// Goes up each time the settings change (to know when to draw them again).
+pub fn version() -> u64 {
+    VERSION.load(Ordering::Relaxed)
+}

@@ -168,6 +168,9 @@ component ArtistLinks inherits Rectangle {
     in property <string> fallback;
     in property <length> size: 12.5px;
     in property <bool> centered;
+    // Colours (the bottom bar gives the skin's).
+    in property <color> fg: Theme.muted;
+    in property <color> hover: Theme.text;
     callback open(string);
     min-width: 0px;
     height: names.length == 0 ? size * 1.35 : row.preferred-height;
@@ -175,7 +178,7 @@ component ArtistLinks inherits Rectangle {
     if names.length == 0: Text {
         width: parent.width;
         text: fallback;
-        color: Theme.muted;
+        color: fg;
         font-size: size;
         horizontal-alignment: centered ? center : left;
         overflow: elide;
@@ -187,13 +190,13 @@ component ArtistLinks inherits Rectangle {
                 width: name.preferred-width;
                 name := Text {
                     text: n;
-                    color: link.has-hover ? Theme.text : Theme.muted;
+                    color: link.has-hover ? hover : fg;
                     font-size: size;
                 }
                 Rectangle {
                     y: parent.height - 1px;
                     height: 1px;
-                    background: Theme.text;
+                    background: hover;
                     visible: link.has-hover;
                 }
                 link := TouchArea {
@@ -203,7 +206,7 @@ component ArtistLinks inherits Rectangle {
             }
             if i < names.length - 1: Text {
                 text: i == names.length - 2 ? " & " : ", ";
-                color: Theme.muted;
+                color: fg;
                 font-size: size;
             }
         }
@@ -546,11 +549,11 @@ export component AppWindow inherits Window {
         // ---- Now playing bar ----
         Rectangle {
             height: 84px;
-            background: Theme.rail;
+            background: SkinState.bar-bg;
             Rectangle {
                 y: 0;
                 height: 1px;
-                background: Theme.muted.with-alpha(0.15);
+                background: SkinState.bar-edge;
             }
             // Left: the song, against the left edge.
             HorizontalLayout {
@@ -573,7 +576,7 @@ export component AppWindow inherits Window {
                     min-width: 40px;
                     Text {
                         text: song-title;
-                        color: Theme.text;
+                        color: SkinState.bar-text;
                         font-size: 14px;
                         font-weight: 600;
                         overflow: elide;
@@ -581,6 +584,8 @@ export component AppWindow inherits Window {
                     ArtistLinks {
                         names: song-artists;
                         fallback: song-artist;
+                        fg: SkinState.bar-muted;
+                        hover: SkinState.bar-text;
                         open(n) => { open-artist(n); }
                     }
                 }
@@ -635,20 +640,23 @@ export component AppWindow inherits Window {
                     spacing: 8px;
                     Text {
                         text: pos-text;
-                        color: Theme.muted;
+                        color: SkinState.bar-muted;
                         font-size: 11.5px;
                         width: 40px;
                         horizontal-alignment: right;
                         vertical-alignment: center;
                     }
                     Bar {
+                        track: SkinState.bar-track;
+                        fill: SkinState.bar-fill;
+                        knob: SkinState.bar-knob;
                         horizontal-stretch: 1;
                         shown: progress;
                         released(v) => { seek(v); }
                     }
                     Text {
                         text: dur-text;
-                        color: Theme.muted;
+                        color: SkinState.bar-muted;
                         font-size: 11.5px;
                         width: 40px;
                         vertical-alignment: center;
@@ -684,6 +692,9 @@ export component AppWindow inherits Window {
                 VerticalLayout {
                     alignment: center;
                     Bar {
+                        track: SkinState.bar-track;
+                        fill: SkinState.bar-fill;
+                        knob: SkinState.bar-knob;
                         width: 110px;
                         value <=> volume;
                         moved(v) => { set-volume(v); }

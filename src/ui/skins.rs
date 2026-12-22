@@ -46,6 +46,8 @@ struct St {
     queue_key: (i32, i32),
     hits: Hits,
     drag: Option<f32>,
+    /// The Retro Amp equalizer band being dragged.
+    eq_drag: Option<usize>,
     /// Keep drawing until then (things settling after a pause).
     settle_until: Option<Instant>,
     key: String,
@@ -217,6 +219,40 @@ fn pointer(ui: &AppWindow, what: i32, x: f32, y: f32) {
     let hits = ST.with(|s| s.borrow().hits);
     match what {
         0 => {
+            // The Retro Amp equalizer: its buttons and band sliders.
+            if let Some(e) = hits.eq {
+                use crate::audio::eq;
+                if sd::inside(e.on, x, y) {
+                    eq::change(|q| q.on = !q.on);
+                    return;
+                }
+                if sd::inside(e.preset, x, y) {
+                    eq::change(|q| {
+                        let at = eq::PRESETS.iter().position(|(n, _)| *n == q.preset).map(|i| (i + 1) % eq::PRESETS.len()).unwrap_or(0);
+                        q.preset = eq::PRESETS[at].0.to_string();
+                        q.bands = eq::PRESETS[at].1;
+                        q.on = true;
+                    });
+                    return;
+                }
+                if sd::inside(e.reset, x, y) {
+                    eq::change(|q| {
+                        q.preset = "Flat".into();
+                        q.bands = [0.0; 10];
+                    });
+                    return;
+                }
+                if let Some(b) = e.band_at(x, y) {
+                    let v = e.db_at(y);
+                    eq::change_live(|q| {
+                        q.bands[b] = v;
+                        q.preset = "Custom".into();
+                        q.on = true;
+                    });
+                    ST.with(|s| s.borrow_mut().eq_drag = Some(b));
+                    return;
+                }
+            }
             // A song in the list: play it now.
             if let Some(l) = hits.list {
                 if x >= l.x && x <= l.x + l.w && y >= l.row_y && y < l.row_y + l.rows as f32 * l.row_h {
@@ -261,6 +297,11 @@ fn pointer(ui: &AppWindow, what: i32, x: f32, y: f32) {
             }
         }
         1 => {
+            if let (Some(e), Some(b)) = (hits.eq, ST.with(|s| s.borrow().eq_drag)) {
+                let v = e.db_at(y);
+                crate::audio::eq::change_live(|q| q.bands[b] = v);
+                return;
+            }
             let Some((cx, cy, _)) = hits.wheel else { return };
             let Some(start) = ST.with(|s| s.borrow().drag) else { return };
             let a = (y - cy).atan2(x - cx);
@@ -276,7 +317,13 @@ fn pointer(ui: &AppWindow, what: i32, x: f32, y: f32) {
                 ST.with(|s| s.borrow_mut().drag = Some(a));
             }
         }
-        _ => ST.with(|s| s.borrow_mut().drag = None),
+        _ => {
+            ST.with(|s| s.borrow_mut().drag = None);
+            // Done dragging an equalizer band: save it.
+            if ST.with(|s| s.borrow_mut().eq_drag.take()).is_some() {
+                crate::audio::eq::change(|_| {});
+            }
+        }
     }
 }
 
@@ -439,7 +486,7 @@ fn tick(weak: &Weak<AppWindow>) {
             return;
         }
         let liked = n.track.as_ref().is_some_and(|t| e.liked.with(|l| l.contains(&t.id())));
-        let key = format!("{k}|{pw}x{ph}|{:?}|{}|{}|{}|{}|{}|{}", n.track.as_ref().map(|t| t.id()), n.position_ms / 1000, n.play_when_ready, n.is_playing, liked, n.index, s.scroll);
+        let key = format!("{k}|{pw}x{ph}|{:?}|{}|{}|{}|{}|{}|{}", n.track.as_ref().map(|t| t.id()), n.position_ms / 1000, n.play_when_ready, n.is_playing, liked, n.index, s.scroll) + &format!("|eq{}", crate::audio::eq::version());
         let busy = (n.is_playing && animated) || (k == "VINYL" && s.moving) || s.settle_until.is_some_and(|u| now < u);
         if !busy && key == s.key {
             return;
