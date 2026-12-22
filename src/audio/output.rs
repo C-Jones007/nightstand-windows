@@ -103,7 +103,7 @@ impl Song {
     pub fn open(data: Vec<u8>, ext: &str, duration_hint_ms: i64) -> Result<Song, String> {
         let mss = MediaSourceStream::new(Box::new(Cursor::new(data)), Default::default());
         let mut hint = Hint::new();
-        hint.with_extension(if ext == "webm" { "webm" } else { "m4a" });
+        hint.with_extension(match ext { "webm" => "webm", "mp3" => "mp3", _ => "m4a" });
         let probed = symphonia::default::get_probe()
             .format(&hint, mss, &FormatOptions { enable_gapless: true, ..Default::default() }, &MetadataOptions::default())
             .map_err(|e| format!("can't read the song: {e}"))?;

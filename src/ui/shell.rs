@@ -409,6 +409,12 @@ pub fn run_command(ui: &AppWindow, cmd: &str) {
             let t = crate::core::track::Track::new("Test song", "", None, Some(s[9..].to_string()), None, crate::core::track::Source::Search);
             std::thread::spawn(move || player().set_queue(vec![t], 0, true));
         }
+        #[cfg(debug_assertions)]
+        "--testqueue" => {
+            // Test copy only: 30 made-up songs in the queue, not playing (to look at the skins' lists).
+            let q: Vec<_> = (1..=30).map(|k| crate::core::track::Track::new(&format!("Test song {k}"), "Test Artist", None, None, None, crate::core::track::Source::Search)).collect();
+            std::thread::spawn(move || player().set_queue(q, 0, false));
+        }
         s if s.starts_with("--skin:") => {
             e.set_skin(&s[7..]);
             show_window(ui);

@@ -4,7 +4,7 @@
 import { Theme, Icons, Icon, RoundButton, FlatButton, Bar } from "theme.slint";
 import { SearchPage, SearchRow } from "search.slint";
 import { ClockStrip, BigClock, ClockMenu, ClockState, FaceChip, InkDot, SceneRow } from "clock.slint";
-import { SkinState, SkinView } from "skins.slint";
+import { SkinState, SkinView, PlayerButton } from "skins.slint";
 import { PartyState, PartyChooser, PartyView } from "party.slint";
 import { UpdateState, UpdateCard } from "update.slint";
 import { GroupsPage, GroupTile } from "groups.slint";
@@ -256,6 +256,8 @@ export component AppWindow inherits Window {
     in property <string> status;
     // Beta: why the last song was skipped or couldn't play, in red under the song (3 minutes).
     in property <string> problem;
+    // No internet: the bar over the Playing page says the downloaded songs are playing.
+    in property <bool> offline;
     in-out property <bool> menu-open: false;
     in property <[SearchRow]> search-rows;
     in property <bool> search-busy;
@@ -372,15 +374,6 @@ export component AppWindow inherits Window {
                     }
                     if SkinState.kind != "": SkinView {
                         horizontal-stretch: 1;
-                        playing: root.playing;
-                        liked: root.liked;
-                        play-pause => { root.play-pause(); }
-                        prev => { root.prev(); }
-                        next => { root.next(); }
-                        like => { root.toggle-like(); }
-                        playlists => { root.open-menu(); }
-                        search => { root.show-page(1); }
-                        settings => { root.show-page(2); }
                     }
                     if SkinState.kind == "": HorizontalLayout {
                     padding: 28px;
@@ -504,7 +497,7 @@ export component AppWindow inherits Window {
                                             }
                                         }
                                         rta := TouchArea {
-                                            double-clicked => { jump(i); }
+                                            clicked => { jump(i); }
                                         }
                                     }
                                 }
@@ -513,6 +506,18 @@ export component AppWindow inherits Window {
                     }
                 }
                     }
+                if page == 0 && offline: Rectangle {
+                    x: 0;
+                    y: 0;
+                    height: 26px;
+                    background: #8A2B2B;
+                    Text {
+                        text: "\u{26A0}  Offline · playing downloaded songs";
+                        color: white;
+                        font-size: 12.5px;
+                        font-weight: 600;
+                    }
+                }
                 if page == 1: SearchPage {
                     rows: search-rows;
                     busy: search-busy;
@@ -581,9 +586,10 @@ export component AppWindow inherits Window {
                 }
                 VerticalLayout {
                     alignment: center;
-                    RoundButton {
+                    PlayerButton {
                         icon: liked ? Icons.heart-fill : Icons.heart;
                         fg: liked ? Theme.accent : Theme.muted;
+                        lit: liked;
                         clicked => { toggle-like(); }
                     }
                 }
@@ -599,28 +605,29 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     alignment: center;
                     spacing: 8px;
-                    RoundButton {
+                    PlayerButton {
                         icon: Icons.shuffle;
                         fg: Theme.muted;
                         clicked => { shuffle(); }
                     }
-                    RoundButton {
+                    PlayerButton {
                         icon: Icons.prev;
                         clicked => { prev(); }
                     }
-                    RoundButton {
+                    PlayerButton {
                         icon: playing ? Icons.pause : Icons.play;
                         size: 44px;
                         filled: true;
                         clicked => { play-pause(); }
                     }
-                    RoundButton {
+                    PlayerButton {
                         icon: Icons.next;
                         clicked => { next(); }
                     }
-                    RoundButton {
+                    PlayerButton {
                         icon: Icons.repeat-one;
                         fg: repeat-one ? Theme.accent : Theme.muted;
+                        lit: repeat-one;
                         clicked => { toggle-repeat(); }
                     }
                 }
@@ -657,7 +664,7 @@ export component AppWindow inherits Window {
                 spacing: 6px;
                 VerticalLayout {
                     alignment: center;
-                    list-btn := RoundButton {
+                    list-btn := PlayerButton {
                         icon: Icons.list;
                         clicked => {
                             menu-from-bar = true;
@@ -668,7 +675,7 @@ export component AppWindow inherits Window {
                 }
                 VerticalLayout {
                     alignment: center;
-                    RoundButton {
+                    PlayerButton {
                         icon: muted ? Icons.mute : Icons.volume;
                         fg: Theme.muted;
                         clicked => { toggle-mute(); }
@@ -685,7 +692,7 @@ export component AppWindow inherits Window {
                 }
                 VerticalLayout {
                     alignment: center;
-                    RoundButton {
+                    PlayerButton {
                         icon: Icons.full-screen;
                         clicked => { big-clock(true); }
                     }

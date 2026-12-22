@@ -587,6 +587,78 @@ pub fn write_wav(path: &Path, pcm: &[u8], rate: u32) -> std::io::Result<()> {
 
 /// Turns a WAV file into an AAC .m4a (192 kbps) with Windows' own encoder. Blocks.
 pub fn wav_to_m4a(wav: &Path, out: &Path) -> Result<(), String> {
+    transcode(wav, out, false)
+}
+
+/// Turns a song file (WAV, .m4a, or .webm when Windows can read it) into an .mp3 (192 kbps) with
+/// Windows' own encoder, so any music or video player can use it. Blocks.
+pub fn to_mp3(src: &Path, out: &Path) -> Result<(), String> {
+    let ext = src.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if ext == "wav" {
+        return transcode(src, out, true);
+    }
+    // Windows can't read YouTube's .m4a files (split into pieces): decode it here first and give
+    // Windows plain sound. Opus (.webm) can't be decoded here: Windows tries that one itself.
+    match decode_to_pcm(src, &ext) {
+        Ok((pcm, rate)) => {
+            let wav = std::env::temp_dir().join(format!("nightstand-mp3-{}.wav", fastrand::u32(..)));
+            let r = write_wav(&wav, &pcm, rate).map_err(|e| e.to_string()).and_then(|_| transcode(&wav, out, true));
+            let _ = std::fs::remove_file(&wav);
+            r
+        }
+        Err(_) => transcode(src, out, true),
+    }
+}
+
+/// Decodes a song file into 16-bit stereo sound; returns it and its sample rate.
+fn decode_to_pcm(src: &Path, ext: &str) -> Result<(Vec<u8>, u32), String> {
+    use symphonia::core::audio::SampleBuffer;
+    use symphonia::core::codecs::DecoderOptions;
+    use symphonia::core::formats::FormatOptions;
+    use symphonia::core::io::MediaSourceStream;
+    use symphonia::core::meta::MetadataOptions;
+    use symphonia::core::probe::Hint;
+    let file = std::fs::File::open(src).map_err(|e| e.to_string())?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    hint.with_extension(ext);
+    let mut format = symphonia::default::get_probe().format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default()).map_err(|e| e.to_string())?.format;
+    let track = format.default_track().ok_or("no audio")?;
+    let id = track.id;
+    let mut dec = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default()).map_err(|e| e.to_string())?;
+    let mut rate = track.codec_params.sample_rate.unwrap_or(44100);
+    let mut out: Vec<u8> = Vec::new();
+    let mut buf: Option<SampleBuffer<i16>> = None;
+    loop {
+        let packet = match format.next_packet() {
+            Ok(p) => p,
+            Err(_) => break,
+        };
+        if packet.track_id() != id {
+            continue;
+        }
+        let Ok(decoded) = dec.decode(&packet) else { continue };
+        let spec = *decoded.spec();
+        rate = spec.rate;
+        let ch = spec.channels.count().max(1);
+        if buf.as_ref().is_none_or(|b| b.capacity() < decoded.capacity() * ch) {
+            buf = Some(SampleBuffer::new(decoded.capacity() as u64, spec));
+        }
+        let b = buf.as_mut().unwrap();
+        b.copy_interleaved_ref(decoded);
+        for f in b.samples().chunks(ch) {
+            let (l, r) = (f[0], if ch > 1 { f[1] } else { f[0] });
+            out.extend_from_slice(&l.to_le_bytes());
+            out.extend_from_slice(&r.to_le_bytes());
+        }
+    }
+    if out.len() < 44100 * 4 {
+        return Err("too little sound".into());
+    }
+    Ok((out, rate))
+}
+
+fn transcode(wav: &Path, out: &Path, mp3: bool) -> Result<(), String> {
     use windows::core::HSTRING;
     use windows::Media::MediaProperties::{AudioEncodingQuality, MediaEncodingProfile};
     use windows::Media::Transcoding::MediaTranscoder;
@@ -597,7 +669,7 @@ pub fn wav_to_m4a(wav: &Path, out: &Path) -> Result<(), String> {
         let folder = StorageFolder::GetFolderFromPathAsync(&HSTRING::from(out.parent().unwrap_or(Path::new(".")).to_string_lossy().to_string()))?.get()?;
         let name = out.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "song.m4a".into());
         let dst = folder.CreateFileAsync(&HSTRING::from(name), CreationCollisionOption::ReplaceExisting)?.get()?;
-        let profile = MediaEncodingProfile::CreateM4a(AudioEncodingQuality::High)?;
+        let profile = if mp3 { MediaEncodingProfile::CreateMp3(AudioEncodingQuality::High)? } else { MediaEncodingProfile::CreateM4a(AudioEncodingQuality::High)? };
         let prep = MediaTranscoder::new()?.PrepareFileTranscodeAsync(&src, &dst, &profile)?.get()?;
         if !prep.CanTranscode()? {
             return Ok(Some(format!("{:?}", prep.FailureReason()?)));
@@ -620,17 +692,18 @@ pub fn keep_recording(track_id: &str, pcm: &[u8], rate: u32, how: &str, way: Way
     let tmp = std::env::temp_dir();
     if TEST_ONLY.load(std::sync::atomic::Ordering::Relaxed) {
         let wav = tmp.join("nightstand-keeptest.wav");
-        let m4a = wav.with_extension("m4a");
-        let made = write_wav(&wav, pcm, rate).map_err(|e| e.to_string()).and_then(|_| wav_to_m4a(&wav, &m4a));
+        let m4a = wav.with_extension("mp3");
+        let made = write_wav(&wav, pcm, rate).map_err(|e| e.to_string()).and_then(|_| to_mp3(&wav, &m4a));
         let kb = std::fs::metadata(&m4a).map(|m| m.len() / 1024).unwrap_or(0);
-        let _ = std::fs::write(tmp.join("nightstand-dltest.txt"), format!("kept {track_id} ({how}): {} s, m4a {:?} {} KB", pcm.len() / (rate.max(1) as usize * 4), made, kb));
+        let _ = std::fs::write(tmp.join("nightstand-dltest.txt"), format!("kept {track_id} ({how}): {} s, mp3 {:?} {} KB", pcm.len() / (rate.max(1) as usize * 4), made, kb));
         let _ = std::fs::remove_file(&wav);
         let _ = std::fs::remove_file(&m4a);
         return made.is_ok();
     }
     let wav = tmp.join(format!("nightstand-{how}-{}.wav", fastrand::u32(..)));
-    let m4a = wav.with_extension("m4a");
-    let res = write_wav(&wav, pcm, rate).map_err(|e| format!("the computer couldn't write it ({e})")).and_then(|_| wav_to_m4a(&wav, &m4a));
+    // Kept as .mp3, so any music or video player can use it.
+    let m4a = wav.with_extension("mp3");
+    let res = write_wav(&wav, pcm, rate).map_err(|e| format!("the computer couldn't write it ({e})")).and_then(|_| to_mp3(&wav, &m4a));
     let _ = std::fs::remove_file(&wav);
     if let Err(why) = res {
         let _ = std::fs::remove_file(&m4a);

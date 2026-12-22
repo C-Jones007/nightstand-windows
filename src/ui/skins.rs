@@ -19,7 +19,9 @@ use tiny_skia::{Pixmap, Transform};
 struct St {
     fonts: Option<Arc<Fonts>>,
     /// The still parts of the skin, drawn once (see skindraw::BASE), and what they show.
-    base: Option<(String, Pixmap)>,
+    base: Option<(String, Pixmap, Option<sd::ListHit>)>,
+    /// How many rows the skin's song list is scrolled down (back to the top when the song changes).
+    scroll: usize,
     /// The picture being drawn on a drawing thread.
     job: Job<Option<Drawn>>,
     cover_job: Job<(String, Option<Pixmap>)>,
@@ -55,7 +57,7 @@ struct St {
 struct Drawn {
     buf: SharedPixelBuffer<Rgba8Pixel>,
     hits: Hits,
-    base: Option<(String, Pixmap)>,
+    base: Option<(String, Pixmap, Option<sd::ListHit>)>,
     secs: f64,
 }
 
@@ -146,7 +148,18 @@ fn frac() -> f32 {
 pub fn wire(ui: &AppWindow) {
     let ss = ui.global::<SkinState>();
     ss.on_resized(|w, h| ST.with(|s| s.borrow_mut().size = (w, h)));
-    ss.on_wheel(|dy| {
+    ss.on_wheel(|dy, x, y| {
+        // Over the song list: scroll it (3 rows a step).
+        let list = ST.with(|s| s.borrow().hits.list);
+        if let Some(l) = list.filter(|l| x >= l.x && x <= l.x + l.w && y >= l.y && y <= l.y + l.h) {
+            ST.with(|s| {
+                let mut s = s.borrow_mut();
+                let max = s.queue.len().saturating_sub(l.skip + l.rows);
+                s.scroll = if dy > 0.0 { s.scroll.saturating_sub(3) } else { (s.scroll + 3).min(max) };
+            });
+            wake();
+            return;
+        }
         let d = player().now.with(|n| n.duration_ms).max(1) as f32;
         seek_frac(frac() + if dy > 0.0 { 5000.0 } else { -5000.0 } / d);
         wake();
@@ -204,6 +217,18 @@ fn pointer(ui: &AppWindow, what: i32, x: f32, y: f32) {
     let hits = ST.with(|s| s.borrow().hits);
     match what {
         0 => {
+            // A song in the list: play it now.
+            if let Some(l) = hits.list {
+                if x >= l.x && x <= l.x + l.w && y >= l.row_y && y < l.row_y + l.rows as f32 * l.row_h {
+                    let at = l.first + ((y - l.row_y) / l.row_h) as usize;
+                    let len = ST.with(|s| s.borrow().queue.len());
+                    if at < len {
+                        ST.with(|s| s.borrow_mut().scroll = 0);
+                        ui.invoke_jump(at as i32);
+                    }
+                    return;
+                }
+            }
             if let Some((sx, sy, sw, sh)) = hits.seek {
                 if x >= sx && x <= sx + sw && y >= sy && y <= sy + sh {
                     seek_frac((x - sx) / sw);
@@ -384,6 +409,7 @@ fn tick(weak: &Weak<AppWindow>) {
         // The songs coming up, for the lists (only read when the place in the queue moves).
         if s.queue_key != (n.index, n.count) {
             s.queue_key = (n.index, n.count);
+            s.scroll = 0;
             let q = player().queue();
             let start = player().index().max(0) as usize;
             s.queue = q.iter().skip(start).take(80).map(|t| (t.artist.clone(), t.title.clone())).collect();
@@ -413,7 +439,7 @@ fn tick(weak: &Weak<AppWindow>) {
             return;
         }
         let liked = n.track.as_ref().is_some_and(|t| e.liked.with(|l| l.contains(&t.id())));
-        let key = format!("{k}|{pw}x{ph}|{:?}|{}|{}|{}|{}|{}", n.track.as_ref().map(|t| t.id()), n.position_ms / 1000, n.play_when_ready, n.is_playing, liked, n.index);
+        let key = format!("{k}|{pw}x{ph}|{:?}|{}|{}|{}|{}|{}|{}", n.track.as_ref().map(|t| t.id()), n.position_ms / 1000, n.play_when_ready, n.is_playing, liked, n.index, s.scroll);
         let busy = (n.is_playing && animated) || (k == "VINYL" && s.moving) || s.settle_until.is_some_and(|u| now < u);
         if !busy && key == s.key {
             return;
@@ -440,22 +466,24 @@ fn tick(weak: &Weak<AppWindow>) {
         // The parts that stay still are drawn once and kept; each frame starts from a copy.
         let layered = k != "WHEEL";
         let base_key = format!(
-            "{k}|{pw}x{ph}|{:?}|{liked}|{}|{}|{}|{}|{}",
+            "{k}|{pw}x{ph}|{:?}|{liked}|{}|{}|{}|{}|{}|{}",
             n.track.as_ref().map(|t| t.id()),
             n.index,
+            s.scroll,
             s.queue.len(),
             s.cover.is_some(),
             s.extra.as_ref().is_some_and(|x| x.image.is_some()),
             pal.name
         );
         // The kept still parts go to the drawing thread and come back with the picture.
-        let base = s.base.take().filter(|(bk, _)| *bk == base_key);
+        let base = s.base.take().filter(|(bk, _, _)| *bk == base_key);
         let cover = s.cover.clone();
+        let scroll = s.scroll;
         let extra = s.extra.as_ref().map(|x| (x.image.clone(), x.border, x.effect.clone(), x.colors.clone()));
         let kind = k.clone();
         s.job.start(move || {
             let t0 = Instant::now();
-            let song = Song { title: &title, artist: &artist, is_playing, play_when_ready, pos_ms, dur_ms, index, count, liked, queue: &queue, queue_start: index.max(0) as usize };
+            let song = Song { title: &title, artist: &artist, is_playing, play_when_ready, pos_ms, dur_ms, index, count, liked, queue: &queue, queue_start: index.max(0) as usize, scroll };
             let draw = |pix: &mut Pixmap, layer: u8| -> Hits {
                 let mut cx = Ctx { pix, t: Transform::from_scale(scale, scale), k: scale, fonts: &fonts, cover: cover.as_deref(), pal, layer };
                 match kind.as_str() {
@@ -474,12 +502,14 @@ fn tick(weak: &Weak<AppWindow>) {
                     Some(b) => b,
                     None => {
                         let mut b = Pixmap::new(pw, ph)?;
-                        draw(&mut b, sd::BASE);
-                        (base_key, b)
+                        let list = draw(&mut b, sd::BASE).list;
+                        (base_key, b, list)
                     }
                 };
                 let mut pix = base.1.clone();
-                let hits = draw(&mut pix, sd::TOP);
+                let mut hits = draw(&mut pix, sd::TOP);
+                // The song list is drawn with the still parts: keep where it is.
+                hits.list = hits.list.or(base.2);
                 (pix, hits, Some(base))
             } else {
                 let mut pix = Pixmap::new(pw, ph)?;
@@ -497,7 +527,7 @@ pub fn bench() {
     let Some(fonts) = Fonts::load() else { println!("no fonts"); return };
     let (w, h) = (983.0f32, 866.0f32);
     let q: Vec<(String, String)> = (0..20).map(|i| (format!("Artist {i}"), format!("A long song title number {i}"))).collect();
-    let song = Song { title: "Take Me Home", artist: "Someone", is_playing: true, play_when_ready: true, pos_ms: 14_000, dur_ms: 140_000, index: 0, count: 20, liked: true, queue: &q, queue_start: 0 };
+    let song = Song { title: "Take Me Home", artist: "Someone", is_playing: true, play_when_ready: true, pos_ms: 14_000, dur_ms: 140_000, index: 0, count: 20, liked: true, queue: &q, queue_start: 0, scroll: 0 };
     let levels = [0.5f32; BANDS];
     let time = |name: &str, f: &mut dyn FnMut()| {
         let t0 = Instant::now();

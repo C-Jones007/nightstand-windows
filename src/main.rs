@@ -82,6 +82,13 @@ fn main() -> Result<(), slint::PlatformError> {
         let _ = std::fs::write(&out, lines.join("\n"));
         return Ok(());
     }
+    // Test of the .mp3 saving: `--mp3test <song file>` (works on a copy in the temp folder).
+    if args.first().map(String::as_str) == Some("--mp3test") {
+        let src = std::path::PathBuf::from(args.get(1).cloned().unwrap_or_default());
+        let out = std::env::temp_dir().join("nightstand-mp3test.txt");
+        let _ = std::fs::write(&out, core::offline::mp3_test(&src));
+        return Ok(());
+    }
     // BETA test of saving while playing: `--keeptest [video]` plays it in page 0 and keeps it at the end.
     if args.first().map(String::as_str) == Some("--keeptest") {
         let vid = args.get(1).cloned().unwrap_or_else(|| "6RRPIBUFKD8".into());

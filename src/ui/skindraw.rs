@@ -22,6 +22,8 @@ pub struct Song<'a> {
     /// Songs from the current one on: (artist, title).
     pub queue: &'a [(String, String)],
     pub queue_start: usize,
+    /// How many rows the song lists are scrolled down.
+    pub scroll: usize,
 }
 
 impl Song<'_> {
@@ -65,6 +67,25 @@ impl Ctx<'_> {
 pub struct Hits {
     pub seek: Option<(f32, f32, f32, f32)>,
     pub wheel: Option<(f32, f32, f32)>,
+    /// The song list: click a row to jump to that song, turn the mouse wheel over it to scroll.
+    pub list: Option<ListHit>,
+}
+
+/// Where a skin drew its song list (logical pixels).
+#[derive(Default, Clone, Copy)]
+pub struct ListHit {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// Where the first row starts, and each row's height.
+    pub row_y: f32,
+    pub row_h: f32,
+    pub rows: usize,
+    /// Place in the queue (0 = the current song) of the first row shown.
+    pub first: usize,
+    /// Songs at the start of the queue the list never shows (1: it starts after the current song).
+    pub skip: usize,
 }
 
 pub fn mmss(ms: i64) -> String {
@@ -344,24 +365,38 @@ pub fn amp(cx: &mut Ctx, w: f32, h: f32, s: &Song, levels: &[f32], peaks: &[f32]
 
     // Playlist window: the songs coming up.
     let top = main_h + 8.0;
-    let lh2 = (h - top - 76.0).max(60.0);
-    if lh2 < 70.0 || !cx.base() {
+    // The buttons are on the bottom player bar now, so the list goes down to the bottom.
+    let lh2 = (h - top - 4.0).max(60.0);
+    if lh2 < 70.0 {
+        return hits;
+    }
+    let (nx, ny, nw, nh) = (8.0, top + 22.0, w - 16.0, lh2 - 30.0);
+    let rows = (nh / 18.0) as usize;
+    let first = s.scroll.min(s.queue.len().saturating_sub(1));
+    hits.list = Some(ListHit { x: nx, y: ny, w: nw, h: nh, row_y: ny + 2.0, row_h: 18.0, rows, first, skip: 0 });
+    if !cx.base() {
         return hits;
     }
     amp_window(cx, 0.0, top, w, lh2, "PLAYLIST");
-    let (nx, ny, nw, nh) = (8.0, top + 22.0, w - 16.0, lh2 - 30.0);
     fill_rect(cx, nx, ny, nw, nh, c(0xFF000000));
-    let rows = (nh / 18.0) as usize;
     clipped(cx, nx, ny, nw, nh, |cx| {
-        for (i, (artist, title)) in s.queue.iter().take(rows).enumerate() {
-            if i == 0 {
+        for (i, (artist, title)) in s.queue.iter().skip(first).take(rows).enumerate() {
+            let at = first + i;
+            if at == 0 {
                 fill_rect(cx, nx, ny + 2.0 + i as f32 * 18.0, nw, 18.0, c(0xFF0000C6));
             }
-            let line_s = format!("{}. {} - {}", s.queue_start + i + 1, artist, title);
+            let line_s = format!("{}. {} - {}", s.queue_start + at + 1, artist, title);
             let t = txt(cx, &line_s, 13.0, Weight::Mono, nw - 12.0);
-            put(cx, &t, nx + 6.0, ny + 4.0 + i as f32 * 18.0, c(if i == 0 { 0xFFFFFFFF } else { GREEN }));
+            put(cx, &t, nx + 6.0, ny + 4.0 + i as f32 * 18.0, c(if at == 0 { 0xFFFFFFFF } else { GREEN }));
         }
     });
+    // A small scroll bar when there are more songs than rows.
+    let total = s.queue.len();
+    if total > rows && rows > 0 {
+        let th = (nh * rows as f32 / total as f32).max(14.0);
+        let ty = ny + (nh - th) * first as f32 / (total - rows).max(1) as f32;
+        fill_rect(cx, nx + nw - 4.0, ty.min(ny + nh - th), 3.0, th, c(DIM));
+    }
     hits
 }
 
@@ -406,7 +441,7 @@ pub fn wheel(cx: &mut Ctx, w: f32, h: f32, s: &Song) -> Hits {
     // The screen under the cover: the songs coming up, as a list.
     let ly = cy0 + cs + 14.0;
     let look = ListLook { card: Some(ca(0xFFFFFFFF, 120)), head: c(0xFF2060B0), title: c(0xFF15161A), artist: c(0xFF5A606A), line: ca(0xFF8A94A2, 90), row_h: 28.0, pad: 10.0 };
-    up_next(cx, sx + 8.0, ly, sw - 16.0, py - 12.0 - ly, s, &look);
+    let list = up_next(cx, sx + 8.0, ly, sw - 16.0, py - 12.0 - ly, s, &look);
     fill_round(cx, px, py, pw, 9.0, 4.0, &solid(c(0xFFFFFFFF)));
     stroke_round(cx, px, py, pw, 9.0, 4.0, c(0xFF707884), 1.0);
     if s.frac() > 0.0 {
@@ -436,7 +471,7 @@ pub fn wheel(cx: &mut Ctx, w: f32, h: f32, s: &Song) -> Hits {
     let g = r * 0.09;
     play_glyph(cx, wx - g * 1.2, wy + r * 0.7, g, true, lab);
     play_glyph(cx, wx + g * 0.15, wy + r * 0.7, g, false, lab);
-    Hits { seek: None, wheel: Some((wx, wy, r)) }
+    Hits { seek: None, wheel: Some((wx, wy, r)), list }
 }
 
 // ---- Turntable --------------------------------------------------------------------------------
@@ -467,6 +502,7 @@ pub fn vinyl_arm_angle(dist: f32) -> f32 {
 }
 
 pub fn vinyl(cx: &mut Ctx, w: f32, h: f32, s: &Song, spin: f32, arm: f32) -> Hits {
+    let mut list: Option<ListHit> = None;
     let (x0, y0, pw, ph) = (16.0, 16.0, w - 32.0, h - 32.0);
     let r = (ph * 0.4).min(pw * 0.24);
     let (px, py) = (x0 + r + 30.0, y0 + ph * 0.46);
@@ -551,17 +587,18 @@ pub fn vinyl(cx: &mut Ctx, w: f32, h: f32, s: &Song, spin: f32, arm: f32) -> Hit
         // The empty wood under the name: the songs coming up (above the buttons).
         if cx.base() {
             let (ly, lw) = (y0 + 172.0, tw + 8.0);
-            let lh = (h - 16.0 - 22.0 - 64.0 - 18.0) - ly;
+            let lh = (h - 16.0 - 22.0 - 18.0) - ly;
             let look = ListLook { card: Some(ca(0xFF000000, 70)), head: c(0xFFE0B27A), title: c(0xFFF3E6D6), artist: c(0xFFB89E86), line: ca(0xFFFFFFFF, 22), row_h: 30.0, pad: 14.0 };
-            up_next(cx, tx - 14.0, ly, lw, lh, s, &look);
+            list = up_next(cx, tx - 14.0, ly, lw, lh, s, &look);
         }
     }
-    Hits::default()
+    Hits { list, ..Default::default() }
 }
 
 // ---- Cherry Blossom ---------------------------------------------------------------------------
 
 pub fn cherry(cx: &mut Ctx, w: f32, h: f32, s: &Song, t_anim: f64) -> Hits {
+    let mut list: Option<ListHit> = None;
     let m = w.min(h);
     let cs = (h * 0.36).min(w * 0.4);
     let (cx0, cy0) = ((w - cs) / 2.0, h * 0.14);
@@ -605,12 +642,12 @@ pub fn cherry(cx: &mut Ctx, w: f32, h: f32, s: &Song, t_anim: f64) -> Hits {
         fill_round(cx, sx, sy + 6.0, sw, 4.0, 2.0, &solid(ca(0xFFFFFFFF, 70)));
         // Between the time bar and the buttons: the songs coming up.
         let ly = sy + 38.0;
-        let lh = (h - 18.0 - 64.0 - 14.0) - ly;
+        let lh = (h - 18.0 - 14.0) - ly;
         let look = ListLook { card: Some(ca(0xFF2A1B3E, 120)), head: c(0xFFFFD6E6), title: c(0xFFFFF4F8), artist: ca(0xFFFFE0EC, 190), line: ca(0xFFFFFFFF, 30), row_h: 26.0, pad: 12.0 };
-        up_next(cx, sx, ly, sw, lh, s, &look);
+        list = up_next(cx, sx, ly, sw, lh, s, &look);
     }
     if !cx.top() {
-        return Hits { seek: Some((sx, sy, sw, 16.0)), wheel: None };
+        return Hits { seek: Some((sx, sy, sw, 16.0)), wheel: None, list };
     }
     if s.frac() > 0.0 {
         fill_round(cx, sx, sy + 6.0, sw * s.frac(), 4.0, 2.0, &solid(c(p.accent)));
@@ -635,7 +672,7 @@ pub fn cherry(cx: &mut Ctx, w: f32, h: f32, s: &Song, t_anim: f64) -> Hits {
         let col = if i % 3 == 0 { 0xFFFFD6E6 } else { 0xFFFF9EC4 };
         oval(cx, x, y, m * 0.015, m * 0.009, t * spin_v + i as f32 * 37.0, ca(col, 217));
     }
-    Hits { seek: Some((sx, sy, sw, 16.0)), wheel: None }
+    Hits { seek: Some((sx, sy, sw, 16.0)), wheel: None, list }
 }
 
 
@@ -655,27 +692,42 @@ pub(super) struct ListLook {
 
 /// The songs after the current one, in the box x, y, w, h (fills what fits; nothing if the box
 /// is too small or nothing comes next). The song number is shown when known.
-pub(super) fn up_next(cx: &mut Ctx, x: f32, y: f32, w: f32, h: f32, s: &Song, look: &ListLook) {
+pub(super) fn up_next(cx: &mut Ctx, x: f32, y: f32, w: f32, h: f32, s: &Song, look: &ListLook) -> Option<ListHit> {
     let rows_fit = ((h - look.pad * 2.0 - 26.0) / look.row_h).floor() as usize;
-    let next: Vec<&(String, String)> = s.queue.iter().skip(1).take(rows_fit).collect();
+    let after = s.queue.len().saturating_sub(1);
+    let first = 1 + s.scroll.min(after.saturating_sub(1));
+    let next: Vec<&(String, String)> = s.queue.iter().skip(first).take(rows_fit).collect();
     if w < 160.0 || rows_fit < 2 || next.is_empty() {
-        return;
+        return None;
     }
-    // The card only as tall as its rows.
-    let used_h = look.pad * 2.0 + 26.0 + next.len() as f32 * look.row_h;
+    // The card as tall as its rows (always the full height when the list scrolls).
+    let shown = if after > rows_fit { rows_fit } else { next.len() };
+    let used_h = look.pad * 2.0 + 26.0 + shown as f32 * look.row_h;
+    let (ix, iw) = (x + look.pad, w - look.pad * 2.0);
+    let row_y = y + look.pad + 26.0;
+    let hit = ListHit { x, y, w, h: used_h, row_y, row_h: look.row_h, rows: rows_fit, first, skip: 1 };
+    // Drawn with the still parts (it changes only when the song or the scroll changes).
+    if !cx.base() {
+        return Some(hit);
+    }
     if let Some(card) = look.card {
         fill_round(cx, x, y, w, used_h, 10.0, &solid(card));
     }
-    let (ix, iw) = (x + look.pad, w - look.pad * 2.0);
-    let head = txt(cx, "UP NEXT", 11.0, Weight::Bold, 0.0);
+    let head = txt(cx, if after > rows_fit { "UP NEXT  (scroll for more)" } else { "UP NEXT" }, 11.0, Weight::Bold, 0.0);
     put(cx, &head, ix, y + look.pad, look.head);
+    if after > rows_fit {
+        let th = ((shown as f32 * look.row_h) * rows_fit as f32 / after as f32).max(12.0);
+        let span = shown as f32 * look.row_h - th;
+        let ty = row_y + span * (first - 1) as f32 / (after - rows_fit).max(1) as f32;
+        fill_rect(cx, x + w - 5.0, ty.min(row_y + span), 3.0, th, look.line);
+    }
     clipped(cx, x, y, w, used_h, |cx| {
         for (i, (artist, title)) in next.iter().enumerate() {
-            let ry = y + look.pad + 26.0 + i as f32 * look.row_h;
+            let ry = row_y + i as f32 * look.row_h;
             if i > 0 {
                 fill_rect(cx, ix, ry - 0.5, iw, 1.0, look.line);
             }
-            let num = txt(cx, &format!("{}", s.queue_start + i + 2), 12.0, Weight::Mono, 0.0);
+            let num = txt(cx, &format!("{}", s.queue_start + first + i + 1), 12.0, Weight::Mono, 0.0);
             let nw = 26.0;
             put(cx, &num, ix, ry + (look.row_h - num.height) / 2.0, look.artist);
             // Title, then the artist after it in the softer colour.
@@ -688,6 +740,7 @@ pub(super) fn up_next(cx: &mut Ctx, x: f32, y: f32, w: f32, h: f32, s: &Song, lo
             }
         }
     });
+    Some(hit)
 }
 
 // ---- Redeemed skins ---------------------------------------------------------------------------
@@ -701,6 +754,7 @@ pub struct ExtraLook<'a> {
 }
 
 pub fn extra(cx: &mut Ctx, w: f32, h: f32, s: &Song, x: &ExtraLook, t_anim: f64) -> Hits {
+    let mut list: Option<ListHit> = None;
     let p = cx.pal;
     if cx.base() {
     if let Some(frame) = round_rect(0.0, 0.0, w, h, 20.0) {
@@ -724,12 +778,12 @@ pub fn extra(cx: &mut Ctx, w: f32, h: f32, s: &Song, x: &ExtraLook, t_anim: f64)
     put(cx, &at, (w - at.width) / 2.0, cy0 + a + 48.0, c(p.muted));
     // Under the name, above the buttons: the songs coming up.
     let ly = cy0 + a + 86.0;
-    let lh = (h - 18.0 - 64.0 - 14.0) - ly;
+    let lh = (h - 18.0 - 14.0) - ly;
     let look = ListLook { card: Some(ca(p.bg, 170)), head: c(p.accent), title: c(p.text), artist: c(p.muted), line: ca(p.text, 30), row_h: 26.0, pad: 12.0 };
-    up_next(cx, w * 0.15, ly, w * 0.7, lh, s, &look);
+    list = up_next(cx, w * 0.15, ly, w * 0.7, lh, s, &look);
     }
     if !cx.top() {
-        return Hits::default();
+        return Hits { list, ..Default::default() };
     }
     let m = w.min(h);
     let seed = x.effect.bytes().fold(7u64, |h, b| h.wrapping_mul(31).wrapping_add(b as u64));
@@ -737,7 +791,7 @@ pub fn extra(cx: &mut Ctx, w: f32, h: f32, s: &Song, x: &ExtraLook, t_anim: f64)
     let count = if x.effect == "sparkles" { 18 } else { 24 };
     let t = t_anim as f32;
     if x.effect == "none" || x.colors.is_empty() {
-        return Hits::default();
+        return Hits { list, ..Default::default() };
     }
     for i in 0..count {
         let x0 = r.next();
@@ -768,5 +822,5 @@ pub fn extra(cx: &mut Ctx, w: f32, h: f32, s: &Song, x: &ExtraLook, t_anim: f64)
             _ => oval(cx, px, fall * h, m * 0.015, m * 0.009, t * spin + i as f32 * 37.0, ca(col, 217)),
         }
     }
-    Hits::default()
+    Hits { list, ..Default::default() }
 }

@@ -22,6 +22,8 @@ pub trait OfflineSource: Send + Sync {
     fn info(&self, id: &str) -> Option<(f32, i64, String)>;
     /// All downloaded songs.
     fn tracks(&self) -> Vec<Track>;
+    /// The id of a downloaded copy of the same song (same YouTube video, or same title and first artist).
+    fn same_song(&self, t: &Track) -> Option<String>;
 }
 
 pub struct Engine {
@@ -656,15 +658,27 @@ impl Engine {
     /// Finds the audio for a track id: the downloaded file if there is one, else a YouTube link.
     pub fn resolve(&self, id: &str) -> Option<AudioStream> {
         if let Some(off) = self.offline.get() {
-            if let Some(f) = off.local_file(id) {
-                let (gain, dur, ext) = off.info(id).unwrap_or((0.0, 0, "m4a".into()));
+            // Also a downloaded copy of the same song (e.g. one picked in Search): it uses no data.
+            let saved = self.saved_id(id).unwrap_or_else(|| id.to_string());
+            if let Some(f) = off.local_file(&saved) {
+                let (gain, dur, ext) = off.info(&saved).unwrap_or((0.0, 0, "m4a".into()));
                 self.gains.lock().unwrap().insert(id.into(), gain);
                 let len = std::fs::metadata(&f).map(|m| m.len() as i64).unwrap_or(0);
-                let mime = if ext == "webm" { "audio/webm" } else { "audio/mp4" };
+                let mime = match ext.as_str() { "webm" => "audio/webm", "mp3" => "audio/mpeg", _ => "audio/mp4" };
                 return Some(AudioStream { url: format!("file:{}", f.display()), user_agent: String::new(), gain_db: gain, content_length: len, duration_ms: dur, ext, mime: mime.into() });
             }
         }
         self.resolve_online(id)
+    }
+
+    /// The id a song is downloaded under: its own, or a downloaded copy of the same song.
+    pub fn saved_id(&self, id: &str) -> Option<String> {
+        let off = self.offline.get()?;
+        if off.local_file(id).is_some() {
+            return Some(id.to_string());
+        }
+        let t = self.track_of(Some(id))?;
+        off.same_song(&t).filter(|s| off.local_file(s).is_some())
     }
 
     pub fn resolve_online(&self, id: &str) -> Option<AudioStream> {
@@ -704,7 +718,7 @@ impl Engine {
 
     /// Looks up a song's audio link ahead of time. Blocks.
     pub fn prefetch(&self, id: &str) {
-        if self.offline.get().and_then(|o| o.local_file(id)).is_some() {
+        if self.saved_id(id).is_some() {
             return;
         }
         self.resolve_online(id);

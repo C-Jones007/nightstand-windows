@@ -252,6 +252,8 @@ impl OfflineStore {
         // Songs no longer in any chosen playlist (and not in this week's liked set) go; then the
         // liked set is cut down to the chosen time.
         self.trim();
+        // Songs saved before as .m4a or .webm become .mp3 too.
+        self.convert_old();
 
         let (target, _) = limits();
         let plan = self.inner.lock().unwrap().plan.clone();
@@ -355,6 +357,32 @@ impl OfflineStore {
         self.liked_ms() < limits().1
     }
 
+    /// Turns songs saved in another format (.m4a, .webm) into .mp3, one at a time. Blocks.
+    fn convert_old(&self) {
+        let old: Vec<(String, String)> = self.inner.lock().unwrap().items.iter().filter(|(_, i)| i.ext != "mp3").map(|(id, i)| (id.clone(), i.file.clone())).collect();
+        let playing = crate::audio::player::player().now.with(|n| n.track.as_ref().map(|t| t.id()));
+        let total = old.len();
+        for (k, (id, file)) in old.into_iter().enumerate() {
+            if !engine().prefs.offline_enabled() || self.again.load(Ordering::SeqCst) {
+                break;
+            }
+            if playing.as_deref() == Some(id.as_str()) {
+                continue;
+            }
+            self.publish(true, &format!("Turning saved songs into MP3 ({} of {total})…", k + 1));
+            let dir = self.dir();
+            let Some(new) = make_mp3(&dir, &file) else { continue };
+            if let Some(i) = self.inner.lock().unwrap().items.get_mut(&id) {
+                i.file = new;
+                i.ext = "mp3".into();
+            }
+            self.save();
+        }
+        if total > 0 {
+            log::i("Offline", format!("turned {total} saved songs into mp3"));
+        }
+    }
+
     /// Adds a song the app made (saved while playing, or recorded) as a downloaded song.
     pub fn add_recorded(&self, id: &str, m4a: &std::path::Path, duration_ms: i64, how: &str) -> bool {
         let Some(t) = engine().track_of(Some(id)) else { return false };
@@ -362,7 +390,8 @@ impl OfflineStore {
             return true;
         }
         let base: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
-        let file = format!("{base}.m4a");
+        let ext = m4a.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_else(|| "m4a".into());
+        let file = format!("{base}.{ext}");
         let folder = self.dir();
         if std::fs::copy(m4a, folder.join(&file)).is_err() {
             crate::core::debuglog::error("downloads", "couldn't keep the song", Some(&t), &[]);
@@ -379,7 +408,7 @@ impl OfflineStore {
         }
         let mut g = self.inner.lock().unwrap();
         let playlist = g.lists.values().any(|l| l.iter().any(|x| x == id));
-        g.items.insert(id.to_string(), Item { track: t.clone(), file, art_file: art, duration_ms, gain_db: 0.0, ext: "m4a".into(), playlist });
+        g.items.insert(id.to_string(), Item { track: t.clone(), file, art_file: art, duration_ms, gain_db: 0.0, ext, playlist });
         drop(g);
         self.save();
         crate::core::debuglog::info("downloads", &format!("kept a song ({how})"), Some(&t), &[]);
@@ -424,12 +453,18 @@ impl OfflineStore {
         }
         let Some(got) = crate::audio::fetch::fetch(e, &id) else { return Got::Fail };
         let base: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
-        let file = format!("{base}.{}", got.ext);
+        let mut file = format!("{base}.{}", got.ext);
         let folder = self.dir();
         let part = folder.join(format!("{file}.part"));
         if std::fs::write(&part, &got.data).is_err() || std::fs::rename(&part, folder.join(&file)).is_err() {
             let _ = std::fs::remove_file(&part);
             return Got::Fail;
+        }
+        // Kept as .mp3, so any music or video player can use it (the original stays if that fails).
+        let mut ext = got.ext.clone();
+        if let Some(f) = make_mp3(&folder, &file) {
+            file = f;
+            ext = "mp3".into();
         }
         let mut art = None;
         if let Some(url) = t.art.as_deref().filter(|u| !u.is_empty() && u.starts_with("http")) {
@@ -449,9 +484,9 @@ impl OfflineStore {
                 move_file(&folder.join(a), &self.dir().join(a));
             }
         }
-        let kb = got.data.len() / 1024;
+        let kb = std::fs::metadata(self.dir().join(&file)).map(|m| m.len() as usize).unwrap_or(got.data.len()) / 1024;
         let dur = if s.duration_ms > 0 { s.duration_ms } else { got.duration_ms };
-        self.inner.lock().unwrap().items.insert(id, Item { track: t.clone(), file, art_file: art, duration_ms: dur, gain_db: s.gain_db, ext: got.ext, playlist });
+        self.inner.lock().unwrap().items.insert(id, Item { track: t.clone(), file, art_file: art, duration_ms: dur, gain_db: s.gain_db, ext, playlist });
         self.save();
         log::i("Offline", format!("saved a song ({kb} KB)"));
         Got::Ok
@@ -596,9 +631,11 @@ impl OfflineStore {
                 failed += 1;
                 continue;
             }
+            let art = i.art_file.as_ref().and_then(|a| std::fs::read(from.join(a)).ok());
             if i.ext == "m4a" {
-                let art = i.art_file.as_ref().and_then(|a| std::fs::read(from.join(a)).ok());
                 tag_m4a(&part, &i.track.title, &i.track.artist, art);
+            } else if i.ext == "mp3" {
+                tag_mp3(&part, &i.track.title, &i.track.artist, art);
             }
             if std::fs::rename(&part, &dst).is_ok() {
                 done += 1;
@@ -650,6 +687,75 @@ fn file_name(s: &str) -> String {
     clean.chars().take(120).collect()
 }
 
+/// Turns a downloaded song file (in folder) into an .mp3 next to it and deletes the original.
+/// Returns the new file's name, or None (the original stays) if Windows couldn't convert it.
+fn make_mp3(folder: &std::path::Path, file: &str) -> Option<String> {
+    let src = folder.join(file);
+    let name = format!("{}.mp3", file.rsplit_once('.').map_or(file, |(b, _)| b));
+    let tmp = folder.join(format!("{name}.part.mp3"));
+    match crate::core::fastdl::to_mp3(&src, &tmp) {
+        Ok(()) if std::fs::metadata(&tmp).is_ok_and(|m| m.len() > 10_000) => {
+            if std::fs::rename(&tmp, folder.join(&name)).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+                return None;
+            }
+            let _ = std::fs::remove_file(&src);
+            Some(name)
+        }
+        r => {
+            let _ = std::fs::remove_file(&tmp);
+            log::w("Offline", format!("couldn't make an mp3 of {file}: {r:?}"));
+            None
+        }
+    }
+}
+
+/// Writes the song's name, artist and cover into an .mp3 file (an ID3v2.3 tag in front of it),
+/// so phones and players show them.
+fn tag_mp3(path: &std::path::Path, title: &str, artist: &str, art: Option<Vec<u8>>) {
+    let Ok(mut audio) = std::fs::read(path) else { return };
+    // Drop a tag that is already there.
+    if audio.len() > 10 && &audio[..3] == b"ID3" {
+        let n = audio[6..10].iter().fold(0usize, |a, b| (a << 7) | (*b as usize & 0x7F));
+        audio.drain(..(10 + n).min(audio.len()));
+    }
+    fn frame(out: &mut Vec<u8>, id: &[u8; 4], body: &[u8]) {
+        out.extend_from_slice(id);
+        out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        out.extend_from_slice(&[0, 0]);
+        out.extend_from_slice(body);
+    }
+    fn text(s: &str) -> Vec<u8> {
+        // UTF-16 with a byte-order mark (encoding 1), which every player reads.
+        let mut b = vec![1u8, 0xFF, 0xFE];
+        for u in s.encode_utf16() {
+            b.extend_from_slice(&u.to_le_bytes());
+        }
+        b
+    }
+    let mut frames = Vec::new();
+    frame(&mut frames, b"TIT2", &text(title));
+    frame(&mut frames, b"TPE1", &text(artist));
+    if let Some(img) = art {
+        let mime: &[u8] = if img.starts_with(&[0x89, b'P']) { b"image/png" } else { b"image/jpeg" };
+        let mut body = vec![0u8];
+        body.extend_from_slice(mime);
+        body.extend_from_slice(&[0, 3, 0]);
+        body.extend_from_slice(&img);
+        frame(&mut frames, b"APIC", &body);
+    }
+    let n = frames.len();
+    let size = [((n >> 21) & 0x7F) as u8, ((n >> 14) & 0x7F) as u8, ((n >> 7) & 0x7F) as u8, (n & 0x7F) as u8];
+    let mut out = Vec::with_capacity(10 + n + audio.len());
+    out.extend_from_slice(b"ID3\x03\x00\x00");
+    out.extend_from_slice(&size);
+    out.extend_from_slice(&frames);
+    out.extend_from_slice(&audio);
+    if let Err(e) = std::fs::write(path, out) {
+        log::w("Offline", format!("couldn't add the song's name to the copy: {e}"));
+    }
+}
+
 /// Writes the song's name, artist and cover into an .m4a file, so phones and players show them.
 fn tag_m4a(path: &std::path::Path, title: &str, artist: &str, art: Option<Vec<u8>>) {
     let Ok(mut tag) = mp4ameta::Tag::read_from_path(path) else { return };
@@ -666,6 +772,22 @@ fn tag_m4a(path: &std::path::Path, title: &str, artist: &str, art: Option<Vec<u8
 }
 
 impl OfflineSource for OfflineStore {
+    fn same_song(&self, t: &Track) -> Option<String> {
+        // Title and first artist, lower-cased, letters and digits only (keeps "(Remix)" etc. apart).
+        fn key(t: &Track) -> String {
+            let a = t.artist.split(',').next().unwrap_or("").split('&').next().unwrap_or("").split(" feat").next().unwrap_or("");
+            format!("{}|{}", t.title, a).to_lowercase().chars().filter(|c| c.is_alphanumeric() || *c == '|').collect()
+        }
+        let g = self.inner.lock().unwrap();
+        if let Some(v) = &t.video_id {
+            if let Some((id, _)) = g.items.iter().find(|(_, i)| i.track.video_id.as_ref() == Some(v)) {
+                return Some(id.clone());
+            }
+        }
+        let k = key(t);
+        g.items.iter().find(|(_, i)| key(&i.track) == k).map(|(id, _)| id.clone())
+    }
+
     fn local_file(&self, id: &str) -> Option<PathBuf> {
         let g = self.inner.lock().unwrap();
         let p = self.dir().join(&g.items.get(id)?.file);
@@ -693,4 +815,28 @@ impl OfflineSource for OfflineStore {
             })
             .collect()
     }
+}
+
+/// Test of the .mp3 saving (`--mp3test <song file>`): copies the song to the temp folder, makes
+/// an .mp3 of the copy, tags it and checks this app's player can read it. Never touches the original.
+pub fn mp3_test(src: &std::path::Path) -> String {
+    let dir = std::env::temp_dir().join("nightstand-mp3test");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let name = src.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "song.m4a".into());
+    if let Err(e) = std::fs::copy(src, dir.join(&name)) {
+        return format!("couldn't copy: {e}");
+    }
+    let t0 = std::time::Instant::now();
+    let Some(mp3) = make_mp3(&dir, &name) else { return "couldn't make the mp3".into() };
+    let secs = t0.elapsed().as_secs_f32();
+    let p = dir.join(&mp3);
+    let before = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+    tag_mp3(&p, "Test Title", "Test Artist", None);
+    let after = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+    let data = std::fs::read(&p).unwrap_or_default();
+    let head = String::from_utf8_lossy(&data[..3.min(data.len())]).to_string();
+    let open = crate::audio::output::Song::open(data, "mp3", 0).map(|_| "plays").unwrap_or_else(|e| { let _ = e; "can't play" });
+    let orig_gone = !dir.join(&name).exists();
+    format!("made {mp3} in {secs:.1} s: {} KB (tag changed it by {} bytes, starts with {head}); player: {open}; original copy removed: {orig_gone}", after / 1024, after as i64 - before as i64)
 }

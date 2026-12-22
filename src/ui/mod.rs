@@ -399,6 +399,18 @@ fn build_menu(ui: &AppWindow) {
 
 /// Keeps the screen in step with the player and the engine.
 fn watch(ui: &AppWindow) {
+    // The offline bar: checks the internet every 5 seconds.
+    let weak = ui.as_weak();
+    std::thread::spawn(move || loop {
+        let off = !crate::core::engine::is_online();
+        let w = weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = w.upgrade() {
+                ui.set_offline(off);
+            }
+        });
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    });
     let weak = ui.as_weak();
     player().now.watch(move |n| {
         let (w, n) = (weak.clone(), n.clone());

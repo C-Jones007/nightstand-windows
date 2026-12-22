@@ -3,6 +3,15 @@
 All changes to Nightstand Player for Windows, newest first. Downloads are on the
 [releases page](https://github.com/C-Jones007/nightstand-windows/releases).
 
+## 2026-12-22 19:00 (player buttons, lists, MP3, for the next release)
+
+- New: the player buttons at the bottom take the look of the chosen skin; the skin no longer has a second set.
+- New: the skins' song lists scroll with the mouse wheel, and a click on a song plays it.
+- New: saved songs are kept as MP3, which every music player can play; older saved songs are turned into MP3 in the background.
+- New: a red bar shows "Offline · playing downloaded songs" when the internet is down.
+- Fixed: a song that is already downloaded now plays from the computer even when it was found another way (for example in Search), using less data.
+- Fixed: a single click on a song in the Up next list now plays it.
+
 ## 2026-12-15 13:59 (crackle fix, for the next beta)
 
 - Fixed: music no longer crackles or pops while playing.
