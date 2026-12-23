@@ -175,6 +175,7 @@ impl OfflineStore {
         if s.dir() != old && s.inner.lock().unwrap().items.values().any(|i| old.join(&i.file).exists()) {
             s.gather_from(&old);
         }
+        s.rename_old();
         s.publish(false, "");
         s
     }
@@ -389,7 +390,7 @@ impl OfflineStore {
         if self.inner.lock().unwrap().items.contains_key(id) {
             return true;
         }
-        let base: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
+        let base = self.free_base(&self.dir(), &t);
         let ext = m4a.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_else(|| "m4a".into());
         let file = format!("{base}.{ext}");
         let folder = self.dir();
@@ -408,8 +409,9 @@ impl OfflineStore {
         }
         let mut g = self.inner.lock().unwrap();
         let playlist = g.lists.values().any(|l| l.iter().any(|x| x == id));
-        g.items.insert(id.to_string(), Item { track: t.clone(), file, art_file: art, duration_ms, gain_db: 0.0, ext, playlist });
+        let old = g.items.insert(id.to_string(), Item { track: t.clone(), file, art_file: art, duration_ms, gain_db: 0.0, ext, playlist });
         drop(g);
+        self.delete_replaced(old);
         self.save();
         crate::core::debuglog::info("downloads", &format!("kept a song ({how})"), Some(&t), &[]);
         true
@@ -452,7 +454,7 @@ impl OfflineStore {
             return Got::Fail;
         }
         let Some(got) = crate::audio::fetch::fetch(e, &id) else { return Got::Fail };
-        let base: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
+        let base = self.free_base(&self.dir(), t);
         let mut file = format!("{base}.{}", got.ext);
         let folder = self.dir();
         let part = folder.join(format!("{file}.part"));
@@ -479,14 +481,15 @@ impl OfflineStore {
         }
         // The folder was changed while this song downloaded: put it in the new one.
         if folder != self.dir() {
-            move_file(&folder.join(&file), &self.dir().join(&file));
-            if let Some(a) = &art {
-                move_file(&folder.join(a), &self.dir().join(a));
-            }
+            let mut i = Item { track: t.clone(), file, art_file: art, duration_ms: 0, gain_db: 0.0, ext: ext.clone(), playlist };
+            self.move_item(&mut i, &folder, &self.dir());
+            file = i.file;
+            art = i.art_file;
         }
         let kb = std::fs::metadata(self.dir().join(&file)).map(|m| m.len() as usize).unwrap_or(got.data.len()) / 1024;
         let dur = if s.duration_ms > 0 { s.duration_ms } else { got.duration_ms };
-        self.inner.lock().unwrap().items.insert(id, Item { track: t.clone(), file, art_file: art, duration_ms: dur, gain_db: s.gain_db, ext, playlist });
+        let old = self.inner.lock().unwrap().items.insert(id, Item { track: t.clone(), file, art_file: art, duration_ms: dur, gain_db: s.gain_db, ext, playlist });
+        self.delete_replaced(old);
         self.save();
         log::i("Offline", format!("saved a song ({kb} KB)"));
         Got::Ok
@@ -559,7 +562,10 @@ impl OfflineStore {
         let m = Manifest { week: g.week.clone(), plan: g.plan.clone(), items: g.items.values().cloned().collect(), lists: g.lists.clone() };
         drop(g);
         if let Ok(s) = serde_json::to_string(&m) {
-            let _ = std::fs::write(&self.manifest, s);
+            let tmp = self.manifest.with_extension("json.part");
+            if std::fs::write(&tmp, s).is_ok() {
+                let _ = std::fs::rename(&tmp, &self.manifest);
+            }
         }
         self.publish(self.running.load(Ordering::SeqCst), "");
     }
@@ -587,15 +593,71 @@ impl OfflineStore {
     /// Moves this store's songs found in another folder into the current one.
     fn gather_from(&self, from: &std::path::Path) -> usize {
         let to = self.dir();
-        let files: Vec<String> = self.inner.lock().unwrap().items.values().flat_map(|i| std::iter::once(i.file.clone()).chain(i.art_file.clone())).collect();
-        let mut n = 0;
-        for f in files {
-            let src = from.join(&f);
-            if src.exists() && move_file(&src, &to.join(&f)) && !f.ends_with(".jpg") {
-                n += 1;
+        let ids: Vec<String> = self.inner.lock().unwrap().items.iter().filter(|(_, i)| from.join(&i.file).exists()).map(|(id, _)| id.clone()).collect();
+        ids.iter().filter(|id| self.move_saved(id, from, &to)).count()
+    }
+
+    /// [`move_item`] for a song in the list. The list isn't held while a file is copied (that can
+    /// take long to a USB drive).
+    fn move_saved(&self, id: &str, from: &std::path::Path, to: &std::path::Path) -> bool {
+        let Some(mut i) = self.inner.lock().unwrap().items.get(id).cloned() else { return false };
+        if !self.move_item(&mut i, from, to) {
+            return false;
+        }
+        if let Some(x) = self.inner.lock().unwrap().items.get_mut(id) {
+            x.file = i.file;
+            x.art_file = i.art_file;
+        }
+        self.save();
+        true
+    }
+
+    /// The same song was saved twice at once (downloaded while it also played): the first copy goes.
+    fn delete_replaced(&self, old: Option<Item>) {
+        for f in old.into_iter().flat_map(|i| std::iter::once(i.file).chain(i.art_file)) {
+            let _ = std::fs::remove_file(self.dir().join(f));
+        }
+    }
+
+    /// Moves one song and its cover to another folder, or gives them their "Artist - Song" name
+    /// in the same one. False (nothing changed) if the song file couldn't be moved.
+    fn move_item(&self, i: &mut Item, from: &std::path::Path, to: &std::path::Path) -> bool {
+        let base = self.free_base(to, &i.track);
+        let file = format!("{base}.{}", i.ext);
+        if !move_file(&from.join(&i.file), &to.join(&file)) {
+            return false;
+        }
+        i.file = file;
+        if let Some(a) = &i.art_file {
+            let art = format!("{base}.jpg");
+            if move_file(&from.join(a), &to.join(&art)) {
+                i.art_file = Some(art);
             }
         }
-        n
+        true
+    }
+
+    /// The name (without .mp3 or .jpg) for a song's files in a folder: "Artist - Song", with a
+    /// number after it when that is taken. The folder may hold the user's own music, so a file
+    /// that is already there is never written over.
+    fn free_base(&self, dir: &std::path::Path, t: &Track) -> String {
+        let base = song_name(t);
+        let taken = |b: &str| ["mp3", "m4a", "webm", "jpg"].iter().any(|e| dir.join(format!("{b}.{e}")).exists());
+        if !taken(&base) {
+            return base;
+        }
+        (2..).map(|n| format!("{base} ({n})")).find(|b| !taken(b)).unwrap()
+    }
+
+    /// Songs saved by older versions are named after their YouTube or Spotify code: gives them and
+    /// their covers the "Artist - Song" name.
+    fn rename_old(&self) {
+        let ids: Vec<String> = self.inner.lock().unwrap().items.iter().filter(|(id, i)| i.file.rsplit_once('.').is_some_and(|(b, _)| b == code_name(id))).map(|(id, _)| id.clone()).collect();
+        let dir = self.dir();
+        let n = ids.iter().filter(|id| self.move_saved(id, &dir, &dir)).count();
+        if !ids.is_empty() {
+            log::i("Offline", format!("renamed {n} of {} saved songs to \"Artist - Song\"", ids.len()));
+        }
     }
 
     /// Copies the saved songs to a folder (an SD card, a USB drive, another computer's shared
@@ -618,7 +680,7 @@ impl OfflineStore {
                 failed += 1;
                 continue;
             }
-            let name = format!("{}.{}", file_name(&format!("{} - {}", i.track.artist, i.track.title)), i.ext);
+            let name = format!("{}.{}", song_name(&i.track), i.ext);
             let dst = to.join(&name);
             list.push_str(&format!("#EXTINF:{},{} - {}\n{name}\n", i.duration_ms / 1000, i.track.artist, i.track.title));
             if dst.exists() {
@@ -684,7 +746,19 @@ fn move_file(from: &std::path::Path, to: &std::path::Path) -> bool {
 fn file_name(s: &str) -> String {
     let clean: String = s.chars().map(|c| if "<>:\"/\\|?*".contains(c) || c.is_control() { '_' } else { c }).collect();
     let clean = clean.trim().trim_end_matches('.').to_string();
-    clean.chars().take(120).collect()
+    clean.chars().take(120).collect::<String>().trim_end_matches([' ', '.']).to_string()
+}
+
+/// "Artist - Song", as allowed for a file name.
+fn song_name(t: &Track) -> String {
+    let (a, s) = (t.artist.trim(), t.title.trim());
+    let n = file_name(&if a.is_empty() { s.to_string() } else { format!("{a} - {s}") });
+    if n.is_empty() { code_name(&t.id()) } else { n }
+}
+
+/// The name older versions gave a song's files: its YouTube or Spotify code.
+fn code_name(id: &str) -> String {
+    id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect()
 }
 
 /// Turns a downloaded song file (in folder) into an .mp3 next to it and deletes the original.
@@ -815,6 +889,15 @@ impl OfflineSource for OfflineStore {
             })
             .collect()
     }
+}
+
+/// Test of the file names (`--nametest`): opens the saved songs (which renames old ones) and lists
+/// them. Run it with LOCALAPPDATA and USERPROFILE set to a folder with copies.
+pub fn name_test() -> String {
+    let s = offline();
+    let mut l: Vec<String> = s.inner.lock().unwrap().items.values().map(|i| format!("{} | {} | {}", i.file, i.art_file.as_deref().unwrap_or("no cover"), s.dir().join(&i.file).exists())).collect();
+    l.sort();
+    format!("folder: {}\n{}", s.dir().display(), l.join("\n"))
 }
 
 /// Test of the .mp3 saving (`--mp3test <song file>`): copies the song to the temp folder, makes

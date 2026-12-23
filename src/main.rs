@@ -82,6 +82,11 @@ fn main() -> Result<(), slint::PlatformError> {
         let _ = std::fs::write(&out, lines.join("\n"));
         return Ok(());
     }
+    // Test of the saved songs' file names: `--nametest <result file>` (see offline::name_test).
+    if args.first().map(String::as_str) == Some("--nametest") {
+        let _ = std::fs::write(args.get(1).cloned().unwrap_or_else(|| "nametest.txt".into()), core::offline::name_test());
+        std::process::exit(0);
+    }
     // Test of the .mp3 saving: `--mp3test <song file>` (works on a copy in the temp folder).
     if args.first().map(String::as_str) == Some("--mp3test") {
         let src = std::path::PathBuf::from(args.get(1).cloned().unwrap_or_default());

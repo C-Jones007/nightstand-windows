@@ -10,6 +10,7 @@ All changes to Nightstand Player for Windows, newest first. Downloads are on the
 - New: the Retro Amp skin shows the player and an equalizer side by side, with the song list under both. Drag the sliders, click the preset name for the next preset, ON to switch it on or off, FLAT to reset.
 - New: the skins' song lists scroll with the mouse wheel, and a click on a song plays it.
 - New: saved songs are kept as MP3, which every music player can play; older saved songs are turned into MP3 in the background.
+- New: saved songs and their covers are named "Artist - Song"; songs already saved are renamed. Files of your own with the same name are never written over.
 - New: a red bar shows "Offline · playing downloaded songs" when the internet is down.
 - Fixed: a song that is already downloaded now plays from the computer even when it was found another way (for example in Search), using less data.
 - Fixed: a single click on a song in the Up next list now plays it.

@@ -83,7 +83,11 @@ fn update(n: &NowState) {
         mp.SetArtist(&HSTRING::from(&t.artist))?;
         mp.SetAlbumArtist(&HSTRING::from(&t.artist))?;
         match &t.art {
-            Some(a) => du.SetThumbnail(&RandomAccessStreamReference::CreateFromUri(&Uri::CreateUri(&HSTRING::from(a))?)?)?,
+            Some(a) => {
+                // File names may hold % and #, which mean something else in a link.
+                let a = if a.starts_with("file:") { a.replace('%', "%25").replace('#', "%23") } else { a.clone() };
+                du.SetThumbnail(&RandomAccessStreamReference::CreateFromUri(&Uri::CreateUri(&HSTRING::from(&a))?)?)?
+            }
             None => du.SetThumbnail(None)?,
         }
         du.Update()
