@@ -321,7 +321,12 @@ fn pointer(ui: &AppWindow, what: i32, x: f32, y: f32) {
             ST.with(|s| s.borrow_mut().drag = None);
             // Done dragging an equalizer band: save it.
             if ST.with(|s| s.borrow_mut().eq_drag.take()).is_some() {
-                crate::audio::eq::change(|_| {});
+                // The same preset name as in Settings: a preset's own when the bands match it.
+                crate::audio::eq::change(|q| q.preset = crate::audio::eq::PRESETS.iter().find(|p| p.1 == q.bands).map(|p| p.0.to_string()).unwrap_or_else(|| "Custom".into()));
+            }
+            // Settings shows the same equalizer.
+            if hits.eq.is_some() {
+                super::equalizer::refresh(ui, true);
             }
         }
     }
