@@ -3,6 +3,7 @@
 
 import { Theme, Icons, Icon, RoundButton } from "theme.slint";
 import { PartyState, PartyBackground } from "party.slint";
+import { SkinState, SkinView, AmpPart, Ui } from "skins.slint";
 
 export struct FaceChip {
     label: string,
@@ -34,7 +35,7 @@ export global ClockState {
     in property <color> text;
     in property <color> muted;
     in property <color> bg;
-    // The background is a window with a title bar at the top (Retro Amp): the day goes under it.
+    // The background is a window with a title bar at the top (Winamp): the day goes under it.
     in property <bool> framed;
     in property <string> weekday;
     in property <string> date;
@@ -160,18 +161,105 @@ export component ClockStrip inherits Rectangle {
     }
 }
 
+// The Winamp's clock window: its display holds the chosen picture and face, or nothing when the
+// skin draws its own green digits there. Lies over the skin's picture, in the display's place.
+export component AmpClock inherits Rectangle {
+    // The small buttons in the corner.
+    callback themes();
+    callback party();
+    callback clicked();
+    x: SkinState.clock-x;
+    y: SkinState.clock-y;
+    width: SkinState.clock-w;
+    height: SkinState.clock-h;
+    clip: true;
+    if !SkinState.clock-plain: Canvas {
+        which: 2;
+        source: ClockState.big-scene;
+    }
+    if SkinState.clock-drawn: TouchArea {
+        clicked => { root.clicked(); }
+        scroll-event(e) => {
+            if (e.delta-y != 0) {
+                ClockState.wheel(e.delta-y / 1px);
+                return accept;
+            }
+            return reject;
+        }
+    }
+    if !SkinState.clock-drawn: TouchArea {
+        clicked => { root.clicked(); }
+    }
+    if !SkinState.clock-drawn: VerticalLayout {
+        padding: 24px;
+        spacing: 8px;
+        Text {
+            text: ClockState.weekday;
+            color: ClockState.text.with-alpha(0.85);
+            font-size: 20px;
+            letter-spacing: 1px;
+        }
+        Canvas {
+            which: 3;
+            source: ClockState.big-face;
+            wheel: true;
+            vertical-stretch: 1;
+            clicked => { root.clicked(); }
+        }
+        Text {
+            text: ClockState.date;
+            color: ClockState.muted;
+            font-size: 20px;
+        }
+    }
+    HorizontalLayout {
+        x: parent.width - self.width - 6px;
+        y: 6px;
+        width: 128px;
+        height: 22px;
+        spacing: 4px;
+        AmpPart {
+            width: 62px;
+            part: "small:THEMES";
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.themes(); }
+            }
+        }
+        AmpPart {
+            width: 62px;
+            part: "small:PARTY";
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.party(); }
+            }
+        }
+    }
+}
+
 // The clock filling the window. Click (or Esc) to go back.
 export component BigClock inherits Rectangle {
     callback leave();
     callback party();
-    Canvas {
+    callback themes();
+    // The Winamp: the clock with the player, the equalizer and the song list under it.
+    if Ui.amp: Rectangle {
+        background: #2D2D42;
+        SkinView { big: true; }
+        AmpClock {
+            clicked => { leave(); }
+            party => { root.party(); }
+            themes => { root.themes(); }
+        }
+    }
+    if !Ui.amp: Canvas {
         which: 2;
         source: ClockState.big-scene;
     }
-    TouchArea {
+    if !Ui.amp: TouchArea {
         clicked => { leave(); }
     }
-    VerticalLayout {
+    if !Ui.amp: VerticalLayout {
         padding: 40px;
         spacing: 8px;
         Canvas {
@@ -225,7 +313,7 @@ export component BigClock inherits Rectangle {
             }
         }
     }
-    RoundButton {
+    if !Ui.amp || PartyState.mode != 0: RoundButton {
         x: parent.width - self.width - 14px;
         y: ClockState.framed ? 66px : 14px;
         icon: Icons.music;
@@ -243,10 +331,10 @@ export component ClockMenu inherits Rectangle {
     width: 340px;
     height: min(room, col.preferred-height);
     clip: true;
-    border-radius: 14px;
-    background: Theme.rail;
-    border-width: 1px;
-    border-color: Theme.muted.with-alpha(0.2);
+    border-radius: Ui.r * 14px;
+    background: Ui.rail;
+    border-width: Ui.amp ? 2px : 1px;
+    border-color: Ui.amp ? #77799A : Ui.muted.with-alpha(0.2);
     drop-shadow-blur: 24px;
     drop-shadow-color: #0008;
     TouchArea { }
@@ -257,7 +345,7 @@ export component ClockMenu inherits Rectangle {
         spacing: 8px;
         Text {
             text: "Clock face  ·  or scroll on the clock";
-            color: Theme.muted;
+            color: Ui.muted;
             font-size: 12px;
         }
         // The faces in rows of four.
@@ -268,11 +356,11 @@ export component ClockMenu inherits Rectangle {
                 y: Math.floor(i / 4) * 36px;
                 width: 72px;
                 height: 30px;
-                border-radius: 15px;
-                background: f.on ? Theme.accent : fta.has-hover ? Theme.surface.mix(Theme.text, 85%) : Theme.surface;
+                border-radius: Ui.r * 15px;
+                background: f.on ? Ui.accent : fta.has-hover ? Ui.surface.mix(Ui.text, 85%) : Ui.surface;
                 Text {
                     text: f.label;
-                    color: f.on ? Theme.on-accent : Theme.text;
+                    color: f.on ? Ui.on-accent : Ui.text;
                     font-size: 12.5px;
                     font-weight: f.on ? 700 : 400;
                 }
@@ -284,7 +372,7 @@ export component ClockMenu inherits Rectangle {
         }
         Text {
             text: "Clock colour";
-            color: Theme.muted;
+            color: Ui.muted;
             font-size: 12px;
         }
         HorizontalLayout {
@@ -295,12 +383,12 @@ export component ClockMenu inherits Rectangle {
                 height: 30px;
                 border-radius: 15px;
                 border-width: d.on ? 3px : 1px;
-                border-color: d.on ? Theme.text : Theme.muted.with-alpha(0.4);
+                border-color: d.on ? Ui.text : Ui.muted.with-alpha(0.4);
                 Rectangle {
                     width: 20px;
                     height: 20px;
                     border-radius: 10px;
-                    background: d.theme ? @linear-gradient(45deg, Theme.text 0%, Theme.accent 100%) : d.color;
+                    background: d.theme ? @linear-gradient(45deg, Ui.text 0%, Ui.accent 100%) : d.color;
                 }
                 TouchArea {
                     mouse-cursor: pointer;
@@ -310,13 +398,13 @@ export component ClockMenu inherits Rectangle {
         }
         Text {
             text: "Background picture";
-            color: Theme.muted;
+            color: Ui.muted;
             font-size: 12px;
         }
         for s[i] in ClockState.scenes: Rectangle {
             height: 46px;
-            border-radius: 10px;
-            background: s.on ? Theme.accent.with-alpha(0.14) : sta.has-hover ? Theme.surface : transparent;
+            border-radius: Ui.r * 10px;
+            background: s.on ? Ui.accent.with-alpha(0.14) : sta.has-hover ? Ui.surface : transparent;
             HorizontalLayout {
                 padding-left: 8px;
                 padding-right: 8px;
@@ -334,19 +422,19 @@ export component ClockMenu inherits Rectangle {
                     horizontal-stretch: 1;
                     Text {
                         text: s.label;
-                        color: Theme.text;
+                        color: Ui.text;
                         font-size: 14px;
                         font-weight: s.on ? 700 : 400;
                     }
                     if s.info != "": Text {
                         text: s.info;
-                        color: Theme.muted;
+                        color: Ui.muted;
                         font-size: 11.5px;
                     }
                 }
                 if s.on: Icon {
                     text: "\u{E73E}";
-                    color: Theme.accent;
+                    color: Ui.accent;
                     font-size: 14px;
                 }
             }

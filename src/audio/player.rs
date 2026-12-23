@@ -219,7 +219,12 @@ impl Player {
         }
         let (me, id, title) = (self.clone(), t.id(), t.title.clone());
         spawn(move || {
-            let song = fetch::fetch(&me.engine, &id).ok_or_else(|| "couldn't get the audio".to_string()).and_then(|f| Song::open(f.data, &f.ext, f.duration_ms));
+            let song = fetch::fetch(&me.engine, &id).ok_or_else(|| "couldn't get the audio".to_string()).and_then(|f| {
+                let bytes = f.data.len() as i64;
+                let song = Song::open(f.data, &f.ext, f.duration_ms)?;
+                remember_facts(&id, bytes, song.duration_ms);
+                Ok(song)
+            });
             // Found before taking the lock (it may have to search YouTube Music).
             let web_vid = if song.is_err() && web::usable() { me.engine.web_video_id(&id) } else { None };
             let mut g = me.inner.lock().unwrap();
@@ -957,4 +962,23 @@ impl Player {
     pub fn last_samples(&self, n: usize) -> Vec<f32> {
         self.mixer.lock().unwrap().last_samples(n)
     }
+}
+
+/// Quality (kbps) and length (ms) of the songs opened since the app started, for the skins.
+static FACTS: Mutex<Option<std::collections::HashMap<String, (u32, i64)>>> = Mutex::new(None);
+
+fn remember_facts(id: &str, bytes: i64, ms: i64) {
+    if ms <= 0 {
+        return;
+    }
+    // The file also holds the cover and names, so it comes out a little high: use the usual step
+    // close by.
+    let raw = (bytes * 8 / ms) as u32;
+    let kbps = [96, 128, 160, 192, 224, 256, 320].into_iter().find(|s| raw.abs_diff(*s) * 10 <= *s).unwrap_or(raw);
+    FACTS.lock().unwrap().get_or_insert_with(Default::default).insert(id.to_string(), (kbps, ms));
+}
+
+/// (kbps, length in ms) of a song, once it has been opened.
+pub fn facts(id: &str) -> Option<(u32, i64)> {
+    FACTS.lock().unwrap().as_ref()?.get(id).copied()
 }

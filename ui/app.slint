@@ -33,10 +33,10 @@ component NavItem inherits Rectangle {
     in property <string> label;
     in property <bool> on;
     callback clicked();
-    property <bool> amp: SkinState.kind == "AMP";
+    property <bool> amp: SkinState.kind == "WINAMP";
     height: amp ? 36px : 58px;
     width: amp ? 112px : 72px;
-    border-radius: 8px;
+    border-radius: SkinState.kind == "AMP" ? 0px : 8px;
     background: amp ? transparent : on && SkinState.kind != "" ? SkinState.nav-on : ta.has-hover ? SkinState.nav-hover : transparent;
     Rectangle {
         x: 2px;
@@ -59,7 +59,7 @@ component NavItem inherits Rectangle {
         Icon {
             text: icon;
             font-size: 19px;
-            color: on ? SkinState.bar-fill : SkinState.bar-text;
+            color: on ? SkinState.bar-fill : SkinState.kind == "AMP" ? SkinState.bar-muted : SkinState.bar-text;
         }
         Text {
             text: label;
@@ -319,7 +319,7 @@ export component AppWindow inherits Window {
             Rectangle {
                 width: SkinState.rail-w;
                 background: SkinState.rail-bg;
-                if SkinState.kind == "AMP": AmpPart {
+                if SkinState.kind == "WINAMP": AmpPart {
                     width: parent.width;
                     height: parent.height;
                     part: "rail";
@@ -328,11 +328,11 @@ export component AppWindow inherits Window {
                     x: parent.width - 1px;
                     width: 1px;
                     background: SkinState.bar-edge;
-                    visible: SkinState.kind != "AMP";
+                    visible: SkinState.kind != "WINAMP";
                 }
                 VerticalLayout {
                     padding: 6px;
-                    padding-top: SkinState.kind == "AMP" ? 36px : 6px;
+                    padding-top: SkinState.kind == "WINAMP" ? 36px : 6px;
                     spacing: 4px;
                     alignment: start;
                     NavItem {
@@ -369,14 +369,14 @@ export component AppWindow inherits Window {
                         on: big-on;
                         clicked => { big-clock(false); }
                     }
-                    if SkinState.kind == "AMP": NavItem {
+                    if SkinState.kind == "WINAMP": NavItem {
                         icon: Icons.settings;
                         label: "Settings";
                         on: page == 2;
                         clicked => { show-page(2); }
                     }
                 }
-                if SkinState.kind != "AMP": VerticalLayout {
+                if SkinState.kind != "WINAMP": VerticalLayout {
                     padding: 6px;
                     alignment: end;
                     NavItem {
@@ -391,7 +391,7 @@ export component AppWindow inherits Window {
             Rectangle {
                 horizontal-stretch: 1;
                 if page == 0: HorizontalLayout {
-                    ClockStrip {
+                    if SkinState.kind != "WINAMP": ClockStrip {
                         width: min(420px, (root.width - SkinState.rail-w) * 0.34);
                         full-screen => { big-clock(true); }
                         open-menu => { clock-menu(); }
@@ -571,7 +571,7 @@ export component AppWindow inherits Window {
         Rectangle {
             height: 84px;
             background: SkinState.bar-bg;
-            property <bool> amp: SkinState.kind == "AMP";
+            property <bool> amp: SkinState.kind == "WINAMP";
             // How wide the song's part at the left is.
             property <length> side: amp ? min(320px, (self.width - 28px) / 3.4) : min(320px, (self.width - 28px) / 3);
             if amp: AmpPart {
@@ -601,7 +601,7 @@ export component AppWindow inherits Window {
                 width: parent.side;
                 spacing: 12px;
                 alignment: parent.amp ? stretch : start;
-                VerticalLayout {
+                if SkinState.kind != "WINAMP": VerticalLayout {
                     alignment: center;
                     Cover {
                         art: root.art;
@@ -614,7 +614,7 @@ export component AppWindow inherits Window {
                     min-width: 40px;
                     Text {
                         text: song-title;
-                        color: SkinState.kind == "AMP" ? white : SkinState.bar-text;
+                        color: SkinState.kind == "WINAMP" ? white : SkinState.bar-text;
                         font-size: 14px;
                         font-weight: 600;
                         overflow: elide;
@@ -622,8 +622,8 @@ export component AppWindow inherits Window {
                     ArtistLinks {
                         names: song-artists;
                         fallback: song-artist;
-                        fg: SkinState.kind == "AMP" ? #00E800 : SkinState.bar-muted;
-                        hover: SkinState.kind == "AMP" ? white : SkinState.bar-text;
+                        fg: SkinState.kind == "WINAMP" ? #00E800 : SkinState.bar-muted;
+                        hover: SkinState.kind == "WINAMP" ? white : SkinState.bar-text;
                         open(n) => { open-artist(n); }
                     }
                 }
@@ -645,14 +645,14 @@ export component AppWindow inherits Window {
                 y: 0;
                 height: parent.height;
                 alignment: center;
-                spacing: SkinState.kind == "AMP" ? 6px : 2px;
+                spacing: SkinState.kind == "WINAMP" ? 6px : 2px;
                 HorizontalLayout {
                     alignment: center;
-                    spacing: SkinState.kind == "AMP" ? 4px : 8px;
+                    spacing: SkinState.kind == "WINAMP" ? 4px : 8px;
                     PlayerButton {
                         icon: Icons.shuffle;
-                        amp: "word:SHUF";
-                        amp-w: 60px;
+                        amp: "toggle:SHUF";
+                        amp-w: 72px;
                         fg: Theme.muted;
                         clicked => { shuffle(); }
                     }
@@ -685,7 +685,7 @@ export component AppWindow inherits Window {
                         clicked => { toggle-repeat(); }
                     }
                 }
-                if SkinState.kind == "AMP": HorizontalLayout {
+                if SkinState.kind == "WINAMP": HorizontalLayout {
                     spacing: 8px;
                     AmpPart {
                         width: 50px;
@@ -706,7 +706,7 @@ export component AppWindow inherits Window {
                         part: "left:" + dur-text;
                     }
                 }
-                if SkinState.kind != "AMP": HorizontalLayout {
+                if SkinState.kind != "WINAMP": HorizontalLayout {
                     spacing: 8px;
                     Text {
                         text: pos-text;
@@ -740,10 +740,9 @@ export component AppWindow inherits Window {
                 y: 0;
                 height: parent.height;
                 spacing: 6px;
-                VerticalLayout {
+                if SkinState.kind != "WINAMP": VerticalLayout {
                     alignment: center;
                     list-btn := PlayerButton {
-                        amp: "key:list";
                         icon: Icons.list;
                         clicked => {
                             menu-from-bar = true;
@@ -752,19 +751,31 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
-                VerticalLayout {
+                // Winamp: the word VOL; a click mutes.
+                if SkinState.kind == "WINAMP": VerticalLayout {
+                    alignment: center;
+                    AmpPart {
+                        width: muted ? 42px : 32px;
+                        height: 26px;
+                        part: muted ? "gold:MUTE" : "gold:VOL";
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { toggle-mute(); }
+                        }
+                    }
+                }
+                if SkinState.kind != "WINAMP": VerticalLayout {
                     alignment: center;
                     PlayerButton {
                         icon: muted ? Icons.mute : Icons.volume;
-                        amp: muted ? "key:mute" : "key:sound";
                         fg: Theme.muted;
                         clicked => { toggle-mute(); }
                     }
                 }
                 VerticalLayout {
                     alignment: center;
-                    if SkinState.kind == "AMP": AmpBar {
-                        width: 110px;
+                    if SkinState.kind == "WINAMP": AmpBar {
+                        width: 170px;
                         height: 26px;
                         part: "volume";
                         knob: 28px;
@@ -772,7 +783,7 @@ export component AppWindow inherits Window {
                         moved(v) => { set-volume(v); }
                         released(v) => { set-volume(v); }
                     }
-                    if SkinState.kind != "AMP": Bar {
+                    if SkinState.kind != "WINAMP": Bar {
                         track: SkinState.bar-track;
                         fill: SkinState.bar-fill;
                         knob: SkinState.bar-knob;
@@ -782,11 +793,10 @@ export component AppWindow inherits Window {
                         released(v) => { set-volume(v); }
                     }
                 }
-                VerticalLayout {
+                if SkinState.kind != "WINAMP": VerticalLayout {
                     alignment: center;
                     PlayerButton {
                         icon: Icons.full-screen;
-                        amp: "key:full";
                         clicked => { big-clock(true); }
                     }
                 }
@@ -812,6 +822,7 @@ export component AppWindow inherits Window {
     if big-on: BigClock {
         leave => { leave-big-clock(); }
         party => { PartyState.chooser-open = !PartyState.chooser-open; }
+        themes => { clock-menu(); }
     }
     if big-on && PartyState.chooser-open: TouchArea {
         clicked => { PartyState.chooser-open = false; }
@@ -834,9 +845,9 @@ export component AppWindow inherits Window {
         clicked => { clock-menu-open = false; }
     }
     if clock-menu-open: ClockMenu {
-        x: SkinState.rail-w + 20px;
-        y: 66px;
-        room: root.height - 66px - 12px;
+        x: big-on ? root.width - self.width - 20px : SkinState.rail-w + 20px;
+        y: SkinState.kind == "WINAMP" ? 50px : 66px;
+        room: root.height - self.y - 12px;
     }
     // Night mode: a dark layer over everything (lets clicks through).
     Rectangle {

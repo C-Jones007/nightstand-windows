@@ -1,7 +1,8 @@
 // Settings: accounts, library, similar songs, sound, sleep & alarm, night mode, colours, skins,
 // clock, about. All values live in the SettingsState global (filled from Rust).
 
-import { Theme, Icons, Icon, FlatButton, Bar } from "theme.slint";
+import { Theme, Icons, Icon, Bar as PlainBar } from "theme.slint";
+import { SkinState, AmpPart, AmpBar, Ui } from "skins.slint";
 
 export struct ScheduleView {
     on: bool,
@@ -152,6 +153,63 @@ export global SettingsState {
     callback eq-set(string, float, bool);
 }
 
+// A flat text button; in the Winamp's look a grey (or gold) bevelled one.
+component FlatButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> accent: false;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 34px;
+    min-width: label.preferred-width + 28px;
+    border-radius: Ui.r * 10px;
+    opacity: enabled ? 1 : 0.5;
+    background: Ui.amp ? transparent : accent ? (ta.has-hover ? Ui.accent.brighter(10%) : Ui.accent) : (ta.has-hover ? Ui.surface.mix(Ui.text, 88%) : Ui.surface);
+    if Ui.amp: AmpPart {
+        width: root.width;
+        height: root.height;
+        part: accent ? "gold-btn" : "btn";
+        down: ta.pressed;
+    }
+    label := Text {
+        text: root.text;
+        color: Ui.amp ? (ta.pressed && !accent ? Ui.accent : #1A1A24) : accent ? Ui.on-accent : Ui.text;
+        font-size: 13.5px;
+        font-weight: Ui.amp ? 600 : 400;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A slider, value 0..1; the Winamp's own in its look.
+component Bar inherits Rectangle {
+    in property <float> value;
+    callback moved(float);
+    callback released(float);
+    height: Ui.amp ? 26px : 18px;
+    if Ui.amp: AmpBar {
+        x: 0;
+        width: root.width;
+        height: root.height;
+        part: "volume";
+        knob: 28px;
+        shown: root.value;
+        moved(v) => { root.moved(v); }
+        released(v) => { root.released(v); }
+    }
+    if !Ui.amp: PlainBar {
+        x: 0;
+        width: root.width;
+        value: root.value;
+        moved(v) => { root.moved(v); }
+        released(v) => { root.released(v); }
+    }
+}
+
 // A drop-down list: shows the choice; click to open the list under it.
 component Dropdown inherits VerticalLayout {
     in property <string> value;
@@ -161,23 +219,23 @@ component Dropdown inherits VerticalLayout {
     spacing: 4px;
     Rectangle {
         height: 38px;
-        border-radius: 10px;
-        background: ta.has-hover ? Theme.bg.mix(Theme.text, 90%) : Theme.bg;
+        border-radius: Ui.r * 10px;
+        background: ta.has-hover ? Ui.bg.mix(Ui.text, 90%) : Ui.bg;
         border-width: 1px;
-        border-color: open ? Theme.accent : Theme.muted.with-alpha(0.4);
+        border-color: open ? Ui.accent : Ui.muted.with-alpha(0.4);
         HorizontalLayout {
             padding-left: 12px;
             padding-right: 12px;
             Text {
                 text: root.value;
-                color: Theme.text;
+                color: Ui.text;
                 font-size: 15px;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
             }
             Icon {
                 text: open ? "" : "";
-                color: Theme.muted;
+                color: Ui.muted;
                 font-size: 12px;
                 vertical-alignment: center;
             }
@@ -188,20 +246,20 @@ component Dropdown inherits VerticalLayout {
         }
     }
     if open: Rectangle {
-        border-radius: 10px;
-        background: Theme.bg;
+        border-radius: Ui.r * 10px;
+        background: Ui.bg;
         border-width: 1px;
-        border-color: Theme.muted.with-alpha(0.4);
+        border-color: Ui.muted.with-alpha(0.4);
         VerticalLayout {
             padding: 4px;
             for o in root.options: Rectangle {
                 height: 32px;
-                border-radius: 7px;
-                background: o == root.value ? Theme.accent : ota.has-hover ? Theme.surface : transparent;
+                border-radius: Ui.r * 7px;
+                background: o == root.value ? Ui.accent : ota.has-hover ? Ui.surface : transparent;
                 Text {
                     x: 10px;
                     text: o;
-                    color: o == root.value ? Theme.on-accent : Theme.text;
+                    color: o == root.value ? Ui.on-accent : Ui.text;
                     font-size: 14px;
                     vertical-alignment: center;
                     height: parent.height;
@@ -229,37 +287,44 @@ component BandSlider inherits VerticalLayout {
     spacing: 4px;
     Text {
         text: (shown > 0 ? "+" : "") + Math.round(shown * 12 * 2) / 2;
-        color: shown == 0 ? Theme.muted : Theme.accent;
+        color: shown == 0 ? Ui.muted : Ui.accent;
         font-size: 11px;
         horizontal-alignment: center;
     }
     track := Rectangle {
         height: 150px;
-        Rectangle {
+        if Ui.amp: AmpPart {
+            x: (parent.width - self.width) / 2;
+            width: 24px;
+            height: 150px;
+            part: "band";
+            value: (shown + 1) / 2;
+        }
+        if !Ui.amp: Rectangle {
             width: 4px;
             border-radius: 2px;
-            background: Theme.muted.with-alpha(0.3);
+            background: Ui.muted.with-alpha(0.3);
         }
         // The fill from the middle (0 dB) to the value.
-        Rectangle {
+        if !Ui.amp: Rectangle {
             width: 4px;
             border-radius: 2px;
-            background: Theme.accent;
+            background: Ui.accent;
             y: shown > 0 ? parent.height / 2 * (1 - shown) : parent.height / 2;
             height: parent.height / 2 * abs(shown);
         }
-        Rectangle {
+        if !Ui.amp: Rectangle {
             width: 16px;
             height: 2px;
             y: parent.height / 2 - 1px;
-            background: Theme.muted.with-alpha(0.5);
+            background: Ui.muted.with-alpha(0.5);
         }
-        Rectangle {
+        if !Ui.amp: Rectangle {
             width: 14px;
             height: 14px;
-            border-radius: 7px;
+            border-radius: Ui.r * 7px;
             y: parent.height / 2 * (1 - shown) - 7px;
-            background: dragging || bta.has-hover ? Theme.text : Theme.accent;
+            background: dragging || bta.has-hover ? Ui.text : Ui.accent;
         }
         bta := TouchArea {
             mouse-cursor: pointer;
@@ -289,7 +354,7 @@ component BandSlider inherits VerticalLayout {
     }
     Text {
         text: label;
-        color: Theme.muted;
+        color: Ui.muted;
         font-size: 11px;
         horizontal-alignment: center;
     }
@@ -304,8 +369,8 @@ component NamedBar inherits VerticalLayout {
     callback changed(float, bool);
     spacing: 2px;
     HorizontalLayout {
-        Text { text: label; color: dim ? Theme.muted : Theme.text; font-size: 15px; horizontal-stretch: 1; }
-        Text { text: value-text; color: dim ? Theme.muted : Theme.accent; font-size: 14px; font-weight: 600; }
+        Text { text: label; color: dim ? Ui.muted : Ui.text; font-size: 15px; horizontal-stretch: 1; }
+        Text { text: value-text; color: dim ? Ui.muted : Ui.accent; font-size: 14px; font-weight: 600; }
     }
     Bar {
         value: root.value;
@@ -317,9 +382,13 @@ component NamedBar inherits VerticalLayout {
 component SectionTitle inherits VerticalLayout {
     in property <string> text;
     padding-top: 18px;
-    Text {
+    if Ui.amp: AmpPart {
+        height: 14px;
+        part: "title:" + root.text;
+    }
+    if !Ui.amp: Text {
         text: root.text;
-        color: Theme.accent;
+        color: Ui.accent;
         font-size: 12px;
         font-weight: 700;
         letter-spacing: 1px;
@@ -327,13 +396,13 @@ component SectionTitle inherits VerticalLayout {
 }
 
 component Info inherits Text {
-    color: Theme.muted;
+    color: Ui.muted;
     font-size: 13px;
     wrap: word-wrap;
 }
 
 component Big inherits Text {
-    color: Theme.text;
+    color: Ui.text;
     font-size: 16px;
     wrap: word-wrap;
 }
@@ -341,18 +410,24 @@ component Big inherits Text {
 export component Switch inherits Rectangle {
     in property <bool> on;
     callback toggled(bool);
-    width: 46px;
+    width: Ui.amp ? 62px : 46px;
     height: 26px;
     border-radius: 13px;
-    background: on ? Theme.accent : Theme.surface;
-    border-width: on ? 0px : 1px;
-    border-color: Theme.muted.with-alpha(0.5);
-    Rectangle {
+    background: Ui.amp ? transparent : on ? Ui.accent : Ui.surface;
+    border-width: on || Ui.amp ? 0px : 1px;
+    border-color: Ui.muted.with-alpha(0.5);
+    if Ui.amp: AmpPart {
+        width: 62px;
+        height: 26px;
+        part: root.on ? "toggle:ON" : "toggle:OFF";
+        on: root.on;
+    }
+    if !Ui.amp: Rectangle {
         width: 18px;
         height: 18px;
         border-radius: 9px;
         x: on ? parent.width - 22px : 4px;
-        background: on ? Theme.on-accent : Theme.muted;
+        background: on ? Ui.on-accent : Ui.muted;
         animate x { duration: 120ms; }
     }
     TouchArea {
@@ -389,15 +464,22 @@ component Chip inherits Rectangle {
     in property <string> text;
     in property <bool> on;
     in property <length> pad: 14px;
-    in property <color> off-color: Theme.surface;
+    in property <color> off-color: Ui.surface;
     callback clicked();
     height: 32px;
     width: t.preferred-width + pad * 2;
-    border-radius: 16px;
-    background: on ? Theme.accent : ta.has-hover ? off-color.mix(Theme.text, 85%) : off-color;
+    border-radius: Ui.r * 16px;
+    background: Ui.amp ? transparent : on ? Ui.accent : ta.has-hover ? off-color.mix(Ui.text, 85%) : off-color;
+    if Ui.amp: AmpPart {
+        width: root.width;
+        height: root.height;
+        part: "btn";
+        on: root.on;
+        down: ta.pressed;
+    }
     t := Text {
         text: root.text;
-        color: on ? Theme.on-accent : Theme.text;
+        color: Ui.amp ? (on || ta.pressed ? Ui.accent : #1A1A24) : on ? Ui.on-accent : Ui.text;
         font-size: 13.5px;
         font-weight: on ? 700 : 400;
         vertical-alignment: center;
@@ -419,13 +501,13 @@ component Stepper inherits HorizontalLayout {
     Chip {
         text: "−";
         pad: 12px;
-        off-color: Theme.bg;
+        off-color: Ui.bg;
         clicked => { step(-1); }
     }
     Text {
         text: root.text;
         width: value-width;
-        color: Theme.text;
+        color: Ui.text;
         font-size: 15px;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -434,7 +516,7 @@ component Stepper inherits HorizontalLayout {
     Chip {
         text: "+";
         pad: 12px;
-        off-color: Theme.bg;
+        off-color: Ui.bg;
         clicked => { step(1); }
     }
 }
@@ -447,8 +529,14 @@ component Fold inherits VerticalLayout {
     in-out property <bool> open: false;
     spacing: 10px;
     Rectangle {
-        border-radius: 14px;
-        background: ta.has-hover ? Theme.surface.mix(Theme.text, 92%) : Theme.surface;
+        border-radius: Ui.r * 14px;
+        background: Ui.amp ? transparent : ta.has-hover ? Ui.surface.mix(Ui.text, 92%) : Ui.surface;
+        if Ui.amp: AmpPart {
+            width: parent.width;
+            height: parent.height;
+            part: "card";
+            down: ta.pressed;
+        }
         HorizontalLayout {
             padding-left: 14px;
             padding-right: 14px;
@@ -458,20 +546,20 @@ component Fold inherits VerticalLayout {
                 horizontal-stretch: 1;
                 Text {
                     text: title;
-                    color: Theme.text;
+                    color: Ui.text;
                     font-size: 16px;
                     font-weight: 600;
                 }
                 Text {
                     text: summary;
-                    color: highlight ? Theme.accent : Theme.muted;
+                    color: highlight ? Ui.accent : Ui.muted;
                     font-size: 13px;
                     overflow: elide;
                 }
             }
             Icon {
                 text: open ? "\u{E70E}" : "\u{E70D}";
-                color: Theme.muted;
+                color: Ui.muted;
                 font-size: 14px;
             }
         }
@@ -510,8 +598,10 @@ component ScheduleCard inherits Rectangle {
     in property <string> info;
     in property <ScheduleView> s;
     in property <bool> is-alarm;
-    border-radius: 14px;
-    background: Theme.surface;
+    border-radius: Ui.r * 14px;
+    background: Ui.surface;
+    border-width: Ui.edge;
+    border-color: Ui.line;
     property <[string]> day-names: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
     VerticalLayout {
         padding: 16px;
@@ -533,7 +623,7 @@ component ScheduleCard inherits Rectangle {
             }
             Text {
                 text: ":";
-                color: Theme.text;
+                color: Ui.text;
                 font-size: 20px;
                 vertical-alignment: center;
             }
@@ -544,7 +634,7 @@ component ScheduleCard inherits Rectangle {
             }
             Text {
                 text: s.next;
-                color: Theme.accent;
+                color: Ui.accent;
                 font-size: 13px;
                 vertical-alignment: center;
             }
@@ -556,7 +646,7 @@ component ScheduleCard inherits Rectangle {
             for d[i] in day-names: Chip {
                 text: d;
                 pad: 10px;
-                off-color: Theme.bg;
+                off-color: Ui.bg;
                 on: Math.mod(Math.floor(s.days / Math.pow(2, i)), 2) == 1;
                 clicked => { SettingsState.schedule(is-alarm, "day", i); }
             }
@@ -582,10 +672,17 @@ component NavRow inherits Rectangle {
     in property <string> text;
     in property <bool> current;
     callback clicked();
-    height: 38px;
-    border-radius: 10px;
-    background: current ? Theme.accent.with-alpha(0.16) : ta.has-hover ? Theme.surface : transparent;
-    HorizontalLayout {
+    height: Ui.amp ? 34px : 38px;
+    border-radius: Ui.r * 10px;
+    background: Ui.amp ? transparent : current ? Ui.accent.with-alpha(0.16) : ta.has-hover ? Ui.surface : transparent;
+    if Ui.amp: AmpPart {
+        width: root.width;
+        height: root.height;
+        part: "nav:" + root.text;
+        on: root.current;
+        down: ta.pressed;
+    }
+    if !Ui.amp: HorizontalLayout {
         padding-left: 12px;
         padding-right: 10px;
         spacing: 12px;
@@ -593,11 +690,11 @@ component NavRow inherits Rectangle {
             text: root.icon;
             width: 18px;
             font-size: 15px;
-            color: current ? Theme.accent : Theme.muted;
+            color: current ? Ui.accent : Ui.muted;
         }
         Text {
             text: root.text;
-            color: current ? Theme.accent : Theme.text;
+            color: current ? Ui.accent : Ui.text;
             font-size: 14px;
             font-weight: current ? 700 : 400;
             vertical-alignment: center;
@@ -611,7 +708,16 @@ component NavRow inherits Rectangle {
 }
 
 export component SettingsPage inherits Rectangle {
-    background: Theme.bg;
+    background: Ui.amp ? #2D2D42 : Ui.bg;
+    // Room for the window's title in the Winamp's look.
+    property <length> bar: Ui.amp ? 30px : 0px;
+    if Ui.amp: AmpPart {
+        x: side-w;
+        y: 0;
+        width: root.width - side-w;
+        height: root.height;
+        part: "win:SETTINGS";
+    }
     // The side list shows when there is room for it.
     property <bool> side: root.width >= 860px;
     property <length> side-w: side ? 210px : 0px;
@@ -644,15 +750,20 @@ export component SettingsPage inherits Rectangle {
         y: 0;
         width: side-w;
         height: root.height;
-        background: Theme.bg.mix(Theme.surface, 55%);
+        background: Ui.amp ? transparent : Ui.bg.mix(Ui.surface, 55%);
+        if Ui.amp: AmpPart {
+            width: parent.width;
+            height: parent.height;
+            part: "win:SECTIONS";
+        }
         VerticalLayout {
-            padding: 14px;
-            padding-top: 26px;
+            padding: Ui.amp ? 12px : 14px;
+            padding-top: Ui.amp ? 36px : 26px;
             spacing: 2px;
             alignment: start;
-            Text {
+            if !Ui.amp: Text {
                 text: "Settings";
-                color: Theme.text;
+                color: Ui.text;
                 font-size: 20px;
                 font-weight: 700;
                 height: 40px;
@@ -674,9 +785,10 @@ export component SettingsPage inherits Rectangle {
         }
     }
     flick := Flickable {
-        x: side-w;
-        width: root.width - side-w;
-        height: root.height;
+        x: side-w + (Ui.amp ? 4px : 0px);
+        y: bar;
+        width: root.width - side-w - (Ui.amp ? 8px : 0px);
+        height: root.height - bar - (Ui.amp ? 6px : 0px);
         content-height: page.preferred-height;
         page := HorizontalLayout {
             alignment: center;
@@ -687,9 +799,9 @@ export component SettingsPage inherits Rectangle {
                 padding-top: 22px;
                 padding-bottom: 40px;
                 spacing: 10px;
-                if !side: Text {
+                if !side && !Ui.amp: Text {
                     text: "Settings";
-                    color: Theme.text;
+                    color: Ui.text;
                     font-size: 26px;
                     font-weight: 700;
                 }
@@ -703,7 +815,7 @@ export component SettingsPage inherits Rectangle {
                         Big { text: a.name; }
                         Text {
                             text: signed ? "Signed in" : "Not signed in";
-                            color: signed ? Theme.accent : Theme.muted;
+                            color: signed ? Ui.accent : Ui.muted;
                             font-size: 13px;
                         }
                     }
@@ -783,8 +895,10 @@ export component SettingsPage inherits Rectangle {
                     highlight: SettingsState.eq-on;
                 }
                 if eq-fold.open: Rectangle {
-                    border-radius: 14px;
-                    background: Theme.surface;
+                    border-radius: Ui.r * 14px;
+                    background: Ui.surface;
+                    border-width: Ui.edge;
+                    border-color: Ui.line;
                     VerticalLayout {
                         padding: 14px;
                         spacing: 10px;
@@ -798,7 +912,7 @@ export component SettingsPage inherits Rectangle {
                             spacing: 12px;
                             VerticalLayout {
                                 alignment: start;
-                                Text { height: 38px; text: "Preset"; color: Theme.text; font-size: 15px; vertical-alignment: center; }
+                                Text { height: 38px; text: "Preset"; color: Ui.text; font-size: 15px; vertical-alignment: center; }
                             }
                             Dropdown {
                                 horizontal-stretch: 1;
@@ -811,7 +925,7 @@ export component SettingsPage inherits Rectangle {
                                 padding-top: 3px;
                                 Chip {
                                     text: "Reset";
-                                    off-color: Theme.bg;
+                                    off-color: Ui.bg;
                                     clicked => { SettingsState.eq-set("reset", 0, true); }
                                 }
                             }
@@ -819,15 +933,15 @@ export component SettingsPage inherits Rectangle {
                         // The response curve: what the settings do from 20 Hz (left) to 20 kHz (right).
                         Rectangle {
                             height: 90px;
-                            border-radius: 10px;
-                            background: Theme.bg;
+                            border-radius: Ui.r * 10px;
+                            background: Ui.bg;
                             clip: true;
                             init => { SettingsState.eq-curve-size(self.width / 1px, self.height / 1px); }
                             changed width => { SettingsState.eq-curve-size(self.width / 1px, self.height / 1px); }
                             Rectangle {
                                 y: parent.height / 2;
                                 height: 1px;
-                                background: Theme.muted.with-alpha(0.35);
+                                background: Ui.muted.with-alpha(0.35);
                             }
                             Path {
                                 width: 100%;
@@ -835,12 +949,12 @@ export component SettingsPage inherits Rectangle {
                                 viewbox-width: SettingsState.eq-curve-w;
                                 viewbox-height: 200;
                                 commands: SettingsState.eq-curve;
-                                stroke: SettingsState.eq-on ? Theme.accent : Theme.muted;
+                                stroke: SettingsState.eq-on ? Ui.accent : Ui.muted;
                                 stroke-width: 2px;
                             }
-                            Text { x: 8px; y: 4px; text: "+15 dB"; color: Theme.muted; font-size: 10px; }
-                            Text { x: 8px; y: parent.height - 16px; text: "−15 dB"; color: Theme.muted; font-size: 10px; }
-                            Text { x: parent.width - self.width - 8px; y: parent.height - 16px; text: "20 Hz → 20 kHz"; color: Theme.muted; font-size: 10px; }
+                            Text { x: 8px; y: 4px; text: "+15 dB"; color: Ui.muted; font-size: 10px; }
+                            Text { x: 8px; y: parent.height - 16px; text: "−15 dB"; color: Ui.muted; font-size: 10px; }
+                            Text { x: parent.width - self.width - 8px; y: parent.height - 16px; text: "20 Hz → 20 kHz"; color: Ui.muted; font-size: 10px; }
                         }
                         HorizontalLayout {
                             spacing: 2px;
@@ -935,7 +1049,7 @@ export component SettingsPage inherits Rectangle {
                     Big { text: "Crossfade"; horizontal-stretch: 1; }
                     Text {
                         text: SettingsState.crossfade == 0 ? "Off" : SettingsState.crossfade + " s";
-                        color: Theme.accent;
+                        color: Ui.accent;
                         font-size: 16px;
                         font-weight: 600;
                     }
@@ -1004,8 +1118,10 @@ export component SettingsPage inherits Rectangle {
                     highlight: SettingsState.night.on;
                 }
                 if night-fold.open: Rectangle {
-                        border-radius: 14px;
-                        background: Theme.surface;
+                        border-radius: Ui.r * 14px;
+                        background: Ui.surface;
+                        border-width: Ui.edge;
+                        border-color: Ui.line;
                         VerticalLayout {
                             padding: 16px;
                             padding-top: 12px;
@@ -1056,7 +1172,7 @@ export component SettingsPage inherits Rectangle {
                 }
                 Text {
                     text: SettingsState.offline-text;
-                    color: Theme.text.with-alpha(0.85);
+                    color: Ui.text.with-alpha(0.85);
                     font-size: 14px;
                     wrap: word-wrap;
                 }
@@ -1064,7 +1180,7 @@ export component SettingsPage inherits Rectangle {
                     spacing: 6px;
                     Text {
                         text: SettingsState.downloads-health;
-                        color: Theme.text.with-alpha(0.85);
+                        color: Ui.text.with-alpha(0.85);
                         font-size: 14px;
                         wrap: word-wrap;
                     }
@@ -1100,7 +1216,7 @@ export component SettingsPage inherits Rectangle {
                 Big { text: "Download folder"; }
                 Text {
                     text: SettingsState.offline-dir + (SettingsState.offline-dir-default ? "  (default)" : "");
-                    color: Theme.text.with-alpha(0.85);
+                    color: Ui.text.with-alpha(0.85);
                     font-size: 13px;
                     wrap: word-wrap;
                 }
@@ -1138,7 +1254,7 @@ export component SettingsPage inherits Rectangle {
 
                 // ---- Colours
                 s-colours := SectionTitle { text: "COLOURS"; }
-                Info { text: "The colours for the whole app: Settings, search, the clock area and the icon. A skin keeps its own colours on the song side, the side bar and the player bar."; }
+                Info { text: "The colours for the whole app: Settings, search, the clock area and the icon. A skin keeps its own colours on the song side, the side bar and the player bar (Winamp: also in Settings and the clock)."; }
                 HorizontalLayout {
                     spacing: 14px;
                     alignment: start;
@@ -1149,7 +1265,7 @@ export component SettingsPage inherits Rectangle {
                             height: 60px;
                             border-radius: 30px;
                             border-width: t.selected ? 3px : 0px;
-                            border-color: Theme.accent;
+                            border-color: Ui.accent;
                             Swatch { s: t; }
                             TouchArea {
                                 mouse-cursor: pointer;
@@ -1158,7 +1274,7 @@ export component SettingsPage inherits Rectangle {
                         }
                         Text {
                             text: t.label;
-                            color: t.selected ? Theme.text : Theme.muted;
+                            color: t.selected ? Ui.text : Ui.muted;
                             font-size: 12px;
                             horizontal-alignment: center;
                         }
@@ -1175,8 +1291,8 @@ export component SettingsPage inherits Rectangle {
                 }
                 if skin-fold.open: VerticalLayout {
                     for s in SettingsState.skins: Rectangle {
-                        border-radius: 12px;
-                        background: s.selected ? Theme.accent.with-alpha(0.14) : sta.has-hover ? Theme.surface : transparent;
+                        border-radius: Ui.r * 12px;
+                        background: s.selected ? Ui.accent.with-alpha(0.14) : sta.has-hover ? Ui.surface : transparent;
                         HorizontalLayout {
                             padding: 10px;
                             spacing: 12px;
@@ -1186,20 +1302,20 @@ export component SettingsPage inherits Rectangle {
                                 horizontal-stretch: 1;
                                 Text {
                                     text: s.label;
-                                    color: Theme.text;
+                                    color: Ui.text;
                                     font-size: 15px;
                                     font-weight: s.selected ? 700 : 400;
                                 }
                                 Text {
                                     text: s.info;
-                                    color: Theme.muted;
+                                    color: Ui.muted;
                                     font-size: 12px;
                                     wrap: word-wrap;
                                 }
                             }
                             if s.selected: Icon {
                                 text: "\u{E73E}";
-                                color: Theme.accent;
+                                color: Ui.accent;
                                 font-size: 16px;
                             }
                         }
@@ -1267,21 +1383,21 @@ export component SettingsPage inherits Rectangle {
                     Info { text: "Tell us what happened, or what you'd like:"; }
                     Rectangle {
                         height: 150px;
-                        border-radius: 10px;
-                        background: Theme.surface;
+                        border-radius: Ui.r * 10px;
+                        background: Ui.surface;
                         border-width: 1px;
-                        border-color: report-box.has-focus ? Theme.accent : Theme.muted.with-alpha(0.4);
+                        border-color: report-box.has-focus ? Ui.accent : Ui.muted.with-alpha(0.4);
                         clip: true;
                         report-box := TextInput {
                             x: 10px;
                             y: 8px;
                             width: parent.width - 20px;
                             height: parent.height - 16px;
-                            color: Theme.text;
+                            color: Ui.text;
                             font-size: 14px;
                             wrap: word-wrap;
                             single-line: false;
-                            selection-background-color: Theme.accent.with-alpha(0.4);
+                            selection-background-color: Ui.accent.with-alpha(0.4);
                         }
                     }
                     HorizontalLayout {
@@ -1290,7 +1406,7 @@ export component SettingsPage inherits Rectangle {
                         FlatButton { text: "Add pictures (up to 4)"; clicked => { SettingsState.report-pick-pictures(); } }
                         Text {
                             text: SettingsState.report-pictures == "" ? "No pictures" : SettingsState.report-pictures;
-                            color: Theme.muted;
+                            color: Ui.muted;
                             font-size: 13px;
                             vertical-alignment: center;
                             overflow: elide;
@@ -1335,25 +1451,25 @@ export component SettingsPage inherits Rectangle {
                     property <string> confirm;
                     Rectangle {
                         height: 42px;
-                        border-radius: 10px;
-                        background: Theme.surface;
+                        border-radius: Ui.r * 10px;
+                        background: Ui.surface;
                         border-width: 1px;
-                        border-color: code-box.has-focus ? Theme.accent : Theme.muted.with-alpha(0.5);
+                        border-color: code-box.has-focus ? Ui.accent : Ui.muted.with-alpha(0.5);
                         code-box := TextInput {
                             x: 12px;
                             width: parent.width - 24px;
                             height: parent.height;
-                            color: Theme.text;
+                            color: Ui.text;
                             font-size: 16px;
                             vertical-alignment: center;
                             single-line: true;
-                            selection-background-color: Theme.accent.with-alpha(0.4);
+                            selection-background-color: Ui.accent.with-alpha(0.4);
                             accepted => { SettingsState.redeem(self.text); }
                         }
                         if code-box.text == "": Text {
                             x: 12px;
                             text: "NS-XXXX-XXXX-XXXX";
-                            color: Theme.muted.with-alpha(0.6);
+                            color: Ui.muted.with-alpha(0.6);
                             font-size: 16px;
                             vertical-alignment: center;
                         }
@@ -1369,7 +1485,7 @@ export component SettingsPage inherits Rectangle {
                     }
                     if SettingsState.redeem-message != "": Text {
                         text: SettingsState.redeem-message;
-                        color: SettingsState.redeem-good ? Theme.accent : Theme.muted;
+                        color: SettingsState.redeem-good ? Ui.accent : Ui.muted;
                         font-size: 13px;
                         wrap: word-wrap;
                     }
@@ -1383,7 +1499,7 @@ export component SettingsPage inherits Rectangle {
                         spacing: 10px;
                         Text {
                             text: x.label;
-                            color: Theme.text;
+                            color: Ui.text;
                             font-size: 14px;
                             vertical-alignment: center;
                             horizontal-stretch: 1;
@@ -1392,7 +1508,7 @@ export component SettingsPage inherits Rectangle {
                         if confirm != x.key: FlatButton { text: "Remove"; clicked => { confirm = x.key; } }
                         if confirm == x.key: Text {
                             text: "Take it off this computer? (You can redeem its code again.)";
-                            color: Theme.muted;
+                            color: Ui.muted;
                             font-size: 12px;
                             vertical-alignment: center;
                         }

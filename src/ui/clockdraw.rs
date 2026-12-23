@@ -10,7 +10,7 @@ use tiny_skia::{
 };
 
 pub const FACES: [&str; 9] = ["DIGITAL", "ANALOG", "FLIP", "MINIMAL", "NEON", "LED", "RINGS", "WORDS", "AMP"];
-pub const FACE_LABELS: [&str; 9] = ["Digital", "Analog", "Flip", "Minimal", "Neon", "LED", "Rings", "Words", "Amp"];
+pub const FACE_LABELS: [&str; 9] = ["Digital", "Analog", "Flip", "Minimal", "Neon", "LED", "Rings", "Words", "Winamp"];
 pub const INKS: [&str; 8] = ["THEME", "WHITE", "AMBER", "RED", "PINK", "VIOLET", "CYAN", "LIME"];
 
 pub fn ink_color(name: &str) -> Option<u32> {
@@ -44,7 +44,7 @@ pub enum Scene {
 pub fn all_scenes() -> [(&'static str, Scene, Palette); 8] {
     use super::look::palette as p;
     [
-        (crate::core::season::AMP, Scene::Amp, p("Retro Amp clock", 0xFF2D2D42, 0x59000000, 0x40000000, 0xFF00E800, 0xFFD8C27A, 0xFF00E800, 0xFF06140A, true)),
+        (crate::core::season::AMP, Scene::Amp, p("Winamp clock", 0xFF2D2D42, 0x59000000, 0x40000000, 0xFF00E800, 0xFFD8C27A, 0xFF00E800, 0xFF06140A, true)),
         ("Beach", Scene::Beach, p("Beach", 0xFF1E2A4A, 0x59000000, 0x33FFFFFF, 0xFFFFF8F0, 0xFFEBD9C8, 0xFFFFD166, 0xFF2A1A10, true)),
         ("Night", Scene::Night, p("Night", 0xFF070B1E, 0x40000000, 0x26FFFFFF, 0xFFEEF2FF, 0xFFA3AED4, 0xFFA9C7FF, 0xFF0A1030, true)),
         ("Campfire", Scene::Campfire, p("Campfire", 0xFF0B0705, 0x40000000, 0x26FFFFFF, 0xFFFFF1E6, 0xFFD1AE95, 0xFFFF8A3D, 0xFF1A0D05, true)),
@@ -508,7 +508,7 @@ fn arc(pix: &mut Pixmap, cx: f32, cy: f32, r: f32, frac: f32, width: f32, col: C
     }
 }
 
-/// The Retro Amp player's display: its big green digits, the seconds as a row of bars, and the
+/// The Winamp player's display: its big green digits, the seconds as a row of bars, and the
 /// seconds as a number. Its black screen keeps it easy to read on any background picture.
 #[allow(clippy::too_many_arguments)]
 fn amp_face(pix: &mut Pixmap, col: Option<u32>, w: f32, h: f32, hm: &str, sec: u32, ampm: &str, centered: bool) {

@@ -10,8 +10,8 @@ const SEASONS: [(&str, u32); 2] = [("Christmas", 12), ("Halloween", 10)];
 /// The clock picture unlocked by a redeem code (an item with "scene": this name).
 pub const SEA: &str = "Under the sea";
 
-/// The clock background that goes with the Retro Amp skin (anyone can pick it).
-pub const AMP: &str = "Retro Amp";
+/// The clock background that goes with the Winamp skin (anyone can pick it).
+pub const AMP: &str = "Winamp";
 
 /// This month (1-12). Test copies can pretend with NIGHTSTAND_MONTH.
 pub fn month() -> u32 {

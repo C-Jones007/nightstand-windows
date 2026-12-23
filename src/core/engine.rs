@@ -163,10 +163,6 @@ impl Engine {
             prefs,
         };
         e.genre_playlists.set(e.load_genre_playlists());
-        // The Retro Amp was already on before it had its own clock.
-        if e.skin.get() == "AMP" {
-            e.amp_clock(true);
-        }
         e
     }
 
@@ -183,11 +179,11 @@ impl Engine {
         let was = self.skin.get();
         self.prefs.set_skin(n);
         self.skin.set(n.into());
-        if (was == "AMP") != (n == "AMP") {
-            self.amp_clock(n == "AMP");
+        if (was == "WINAMP") != (n == "WINAMP") {
+            self.amp_clock(n == "WINAMP");
         }
     }
-    /// The Retro Amp brings its own clock and clock background. Any other face or picture can be
+    /// The Winamp brings its own clock and clock background. Any other face or picture can be
     /// picked while it is on; without the skin, what was there before comes back.
     fn amp_clock(&self, on: bool) {
         use super::season::AMP;

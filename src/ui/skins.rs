@@ -27,13 +27,17 @@ struct St {
     job: Job<Option<Drawn>>,
     cover_job: Job<(String, Option<Pixmap>)>,
     fonts_tried: bool,
-    /// Logical size of the drawing.
-    size: (f32, f32),
+    /// Logical sizes of the drawing: on the Playing page, and with the full-screen clock.
+    sizes: [(f32, f32); 2],
+    /// The last picture was for the full-screen clock.
+    big: bool,
+    /// What the Winamp's clock shows.
+    clock_key: String,
     t: f64,
     last: Option<Instant>,
     levels: [f32; BARS],
     peaks: [f32; BARS],
-    /// Retro Amp: the picture of the sound (0 bars, 1 line, 2 off), time left instead of played,
+    /// Winamp: the picture of the sound (0 bars, 1 line, 2 off), time left instead of played,
     /// a short message in place of the title, and holding the list's scroll bar.
     vis: u8,
     left: bool,
@@ -50,10 +54,11 @@ struct St {
     cover: Option<Arc<Pixmap>>,
     cover_checked: Option<Instant>,
     queue: Vec<(String, String)>,
+    queue_ids: Vec<String>,
     queue_key: (i32, i32),
     hits: Hits,
     drag: Option<f32>,
-    /// The Retro Amp equalizer band being dragged (PRE = the preamp).
+    /// The Winamp equalizer band being dragged (PRE = the preamp).
     eq_drag: Option<usize>,
     /// Keep drawing until then (things settling after a pause).
     settle_until: Option<Instant>,
@@ -64,6 +69,7 @@ struct St {
 
 /// A picture drawn on a drawing thread, ready to show.
 struct Drawn {
+    big: bool,
     buf: SharedPixelBuffer<Rgba8Pixel>,
     hits: Hits,
     base: Option<(String, Pixmap, Option<sd::ListHit>)>,
@@ -146,7 +152,7 @@ fn palette(kind: &str) -> Palette {
 /// The preamp's slider, as a band number.
 const PRE: usize = 10;
 
-/// Shows a short message in the Retro Amp's display.
+/// Shows a short message in the Winamp's display.
 fn say(m: String) {
     ST.with(|s| s.borrow_mut().msg = Some((m, Instant::now() + Duration::from_millis(2000))));
 }
@@ -191,7 +197,7 @@ fn frac() -> f32 {
 
 pub fn wire(ui: &AppWindow) {
     let ss = ui.global::<SkinState>();
-    ss.on_resized(|w, h| ST.with(|s| s.borrow_mut().size = (w, h)));
+    ss.on_resized(|big, w, h| ST.with(|s| s.borrow_mut().sizes[big as usize] = (w, h)));
     ss.on_wheel(|dy, x, y| {
         // Over the song list: scroll it (3 rows a step).
         let list = ST.with(|s| s.borrow().hits.list);
@@ -220,7 +226,7 @@ pub fn wire(ui: &AppWindow) {
         pointer(&ui, what, x, y);
         wake();
     });
-    // The Retro Amp's buttons and frames in the side bar and the bottom bar.
+    // The Winamp's buttons and frames in the side bar and the bottom bar.
     ss.on_amp_part(|name, w, h, scale, value, on, down| {
         let (pw, ph) = ((w * scale).round() as u32, (h * scale).round() as u32);
         if pw == 0 || ph == 0 || pw > 8192 || ph > 8192 {
@@ -290,7 +296,7 @@ fn pointer(ui: &AppWindow, what: i32, x: f32, y: f32) {
     let hits = ST.with(|s| s.borrow().hits);
     match what {
         0 => {
-            // The Retro Amp equalizer: its buttons and band sliders.
+            // The Winamp equalizer: its buttons and band sliders.
             if let Some(e) = hits.eq {
                 use crate::audio::eq;
                 if sd::inside(e.on, x, y) {
@@ -299,6 +305,16 @@ fn pointer(ui: &AppWindow, what: i32, x: f32, y: f32) {
                     return;
                 }
                 if sd::inside(e.preset, x, y) {
+                    if k == "AMP" {
+                        // The Retro Amp: the next preset.
+                        eq::change(|q| {
+                            let at = eq::PRESETS.iter().position(|(n, _)| *n == q.preset).map(|i| (i + 1) % eq::PRESETS.len()).unwrap_or(0);
+                            q.preset = eq::PRESETS[at].0.to_string();
+                            q.bands = eq::PRESETS[at].1;
+                            q.on = true;
+                        });
+                        return;
+                    }
                     // Opens the list of presets under the button.
                     let ss = ui.global::<SkinState>();
                     let now = eq::get().preset;
@@ -313,7 +329,9 @@ fn pointer(ui: &AppWindow, what: i32, x: f32, y: f32) {
                         q.preset = "Flat".into();
                         q.bands = [0.0; 10];
                         // Back to the automatic preamp too (0 dB when every band is flat).
-                        q.auto_preamp = true;
+                        if k == "WINAMP" {
+                            q.auto_preamp = true;
+                        }
                     });
                     say("EQUALIZER: FLAT".into());
                     return;
@@ -323,6 +341,15 @@ fn pointer(ui: &AppWindow, what: i32, x: f32, y: f32) {
                     ST.with(|s| s.borrow_mut().eq_drag = Some(b));
                     return;
                 }
+            }
+            if let Some(i) = hits.keys.and_then(|k| k.iter().position(|r| sd::inside(*r, x, y))) {
+                match i {
+                    0 => ui.invoke_prev(),
+                    1 => ui.invoke_play_pause(),
+                    2 => ui.invoke_next(),
+                    _ => ui.invoke_toggle_like(),
+                }
+                return;
             }
             if hits.time.is_some_and(|r| sd::inside(r, x, y)) {
                 ST.with(|s| {
@@ -454,19 +481,61 @@ pub(super) fn decode_pixmap(bytes: &[u8], max: u32) -> Option<Pixmap> {
     Some(pix)
 }
 
+/// What the Winamp's clock window shows now.
+fn amp_clock() -> ad::Clock {
+    use chrono::Timelike;
+    let e = engine();
+    let now = chrono::Local::now();
+    let plain = e.clock_scene.get() == crate::core::season::AMP;
+    let day24 = e.prefs.use_24h();
+    ad::Clock {
+        big: true,
+        plain,
+        drawn: plain && e.clock_face.get() == "AMP",
+        hour: if day24 { now.hour() } else { now.hour12().1 },
+        min: now.minute(),
+        sec: now.second(),
+        half: if day24 { "" } else if now.hour12().0 { "PM" } else { "AM" },
+        weekday: now.format("%A").to_string().to_uppercase(),
+        date: now.format("%-d %B %Y").to_string().to_uppercase(),
+        col: super::clockdraw::ink_color(&e.clock_color.get()).unwrap_or(ad::GREEN),
+    }
+}
+
 fn tick(weak: &Weak<AppWindow>) {
     let Some(ui) = weak.upgrade() else { return };
     let k = kind();
     ui.global::<SkinState>().set_scale(ui.window().scale_factor());
-    if k.is_empty() || ui.get_page() != 0 || ui.get_big_on() || !super::shell::window_shown() {
+    // The Winamp is on the full-screen clock too (not under party mode's lights).
+    let big = ui.get_big_on();
+    let hidden = if big { k != "WINAMP" || ui.global::<crate::PartyState>().get_mode() != 0 } else { ui.get_page() != 0 };
+    if k.is_empty() || hidden || !super::shell::window_shown() {
         ui.global::<SkinState>().set_presets_open(false);
         ST.with(|s| s.borrow_mut().last = None);
         return;
     }
     let n = player().now.get();
     let e = engine();
+    let clock = if k == "WINAMP" && big { amp_clock() } else { ad::Clock::default() };
     ST.with(|s| {
         let mut s = s.borrow_mut();
+        if s.big != big {
+            s.big = big;
+            s.hits = Hits::default();
+            s.base = None;
+            s.key.clear();
+        }
+        let size = s.sizes[big as usize];
+        if big && size.0 > 0.0 && size.1 > 0.0 {
+            let ss = ui.global::<SkinState>();
+            let (x, y, w, h) = ad::clock_area(size.0, size.1, ui.window().scale_factor());
+            ss.set_clock_x(x);
+            ss.set_clock_y(y);
+            ss.set_clock_w(w);
+            ss.set_clock_h(h);
+            ss.set_clock_plain(clock.plain);
+            ss.set_clock_drawn(clock.drawn);
+        }
         let now = Instant::now();
         let dt = s.last.map_or(0.0, |l| (now - l).as_secs_f64()).min(0.1);
         s.last = Some(now);
@@ -476,6 +545,23 @@ fn tick(weak: &Weak<AppWindow>) {
         }
         // Moving parts.
         if k == "AMP" {
+            // The Retro Amp's 16 bars.
+            let real = if n.is_playing { levels::read() } else { None };
+            let t = s.t;
+            for i in 0..levels::BANDS {
+                let target = if let Some(r) = real {
+                    r[i]
+                } else if n.is_playing {
+                    let fi = i as f64;
+                    (((t * (3.1 + (i % 5) as f64 * 0.9) + fi * 1.3).sin() * 0.5 + 0.5) * (0.35 + 0.65 * ((t * 1.7 + fi * 0.6).sin() * 0.5 + 0.5)) * (1.0 - fi / (levels::BANDS as f64 * 1.8))) as f32
+                } else {
+                    0.0
+                };
+                s.levels[i] = if target > s.levels[i] { target } else { (s.levels[i] - 0.04).max(0.0) };
+                s.peaks[i] = if s.levels[i] > s.peaks[i] { s.levels[i] } else { (s.peaks[i] - 0.012).max(0.0) };
+            }
+        }
+        if k == "WINAMP" {
             let real = if n.is_playing { levels::read_bands::<BARS>() } else { None };
             let t = s.t;
             for i in 0..BARS {
@@ -565,14 +651,20 @@ fn tick(weak: &Weak<AppWindow>) {
             s.scroll = 0;
             let q = player().queue();
             let start = player().index().max(0) as usize;
+            s.queue_ids = q.iter().skip(start).take(80).map(|t| t.id()).collect();
             s.queue = q.iter().skip(start).take(80).map(|t| (t.artist.clone(), t.title.clone())).collect();
         }
 
         // A picture finished on a drawing thread: show it.
-        if let Some(done) = s.job.take().flatten() {
+        if let Some(done) = s.job.take().flatten().filter(|d| d.big == big) {
             s.hits = done.hits;
             s.base = done.base;
-            ui.global::<SkinState>().set_picture(Image::from_rgba8_premultiplied(done.buf));
+            let img = Image::from_rgba8_premultiplied(done.buf);
+            if big {
+                ui.global::<SkinState>().set_big_picture(img);
+            } else {
+                ui.global::<SkinState>().set_picture(img);
+            }
             PERF.with(|p| {
                 let mut p = p.borrow_mut();
                 p.0 += 1;
@@ -585,7 +677,7 @@ fn tick(weak: &Weak<AppWindow>) {
             });
         }
         // Draw only while something moves or changes.
-        let (w, h) = s.size;
+        let (w, h) = size;
         let scale = ui.window().scale_factor();
         let (pw, ph) = ((w * scale).round() as u32, (h * scale).round() as u32);
         if pw == 0 || ph == 0 {
@@ -594,7 +686,20 @@ fn tick(weak: &Weak<AppWindow>) {
         let liked = n.track.as_ref().is_some_and(|t| e.liked.with(|l| l.contains(&t.id())));
         let key = format!("{k}|{pw}x{ph}|{:?}|{}|{}|{}|{}|{}|{}", n.track.as_ref().map(|t| t.id()), n.position_ms / 1000, n.play_when_ready, n.is_playing, liked, n.index, s.scroll) + &format!("|eq{}|{}|{}|{}", crate::audio::eq::version(), s.vis, s.left, s.msg.as_ref().filter(|m| now < m.1).map_or("", |m| &m.0));
         let busy = (n.is_playing && animated) || (k == "VINYL" && s.moving) || s.settle_until.is_some_and(|u| now < u);
-        if !busy && key == s.key {
+        // What is known about the listed songs (their lengths, this one's quality).
+        let (lens, kbps) = if k == "WINAMP" {
+            let mut lens: Vec<i64> = s.queue_ids.iter().map(|id| crate::audio::player::facts(id).map_or(0, |f| f.1)).collect();
+            if let Some(l) = lens.first_mut().filter(|l| **l == 0) {
+                *l = n.duration_ms.max(0);
+            }
+            (lens, n.track.as_ref().and_then(|t| crate::audio::player::facts(&t.id())).map_or(0, |f| f.0))
+        } else {
+            (vec![], 0)
+        };
+        let known = lens.iter().sum::<i64>();
+        let key = format!("{key}|{big}|{}|{}|{known}|{kbps}", clock.plain, clock.drawn);
+        let clock_key = if clock.drawn { format!("{}:{}:{}{}{:x}", clock.hour, clock.min, clock.sec, clock.half, clock.col) } else { String::new() };
+        if !busy && key == s.key && clock_key == s.clock_key {
             return;
         }
         // Still drawing the last picture: try again next tick (the window never waits for it).
@@ -605,6 +710,7 @@ fn tick(weak: &Weak<AppWindow>) {
             s.settle_until = Some(now + Duration::from_millis(3000));
         }
         s.key = key;
+        s.clock_key = clock_key;
         if !s.fonts_tried {
             s.fonts_tried = true;
             s.fonts = Fonts::load().map(Arc::new);
@@ -617,7 +723,7 @@ fn tick(weak: &Weak<AppWindow>) {
         let pal = s.extra.as_ref().filter(|_| k.starts_with("x:")).map(|x| x.pal).unwrap_or_else(|| palette(&k));
         let (levels, peaks, t, spin, arm) = (s.levels, s.peaks, s.t, s.spin, s.arm);
         let (vis, left, msg) = (s.vis, s.left, s.msg.as_ref().filter(|m| now < m.1).map(|m| m.0.clone()));
-        let (wave, rate) = if k == "AMP" { player().last_samples_and_rate(if vis == 1 && is_playing { 1024 } else { 1 }) } else { (vec![], 0) };
+        let (wave, rate) = if k == "WINAMP" { player().last_samples_and_rate(if vis == 1 && is_playing { 1024 } else { 1 }) } else { (vec![], 0) };
         // The parts that stay still are drawn once and kept; each frame starts from a copy.
         let layered = k != "WHEEL";
         let base_key = format!(
@@ -629,7 +735,7 @@ fn tick(weak: &Weak<AppWindow>) {
             s.cover.is_some(),
             s.extra.as_ref().is_some_and(|x| x.image.is_some()),
             pal.name
-        );
+        ) + &format!("|{big}|{}|{known}", clock.plain);
         // The kept still parts go to the drawing thread and come back with the picture.
         let base = s.base.take().filter(|(bk, _, _)| *bk == base_key);
         let cover = s.cover.clone();
@@ -642,7 +748,8 @@ fn tick(weak: &Weak<AppWindow>) {
             let draw = |pix: &mut Pixmap, layer: u8| -> Hits {
                 let mut cx = Ctx { pix, t: Transform::from_scale(scale, scale), k: scale, fonts: &fonts, cover: cover.as_deref(), pal, layer };
                 match kind.as_str() {
-                    "AMP" => ad::amp(&mut cx, w, h, &song, &ad::Look { levels: &levels, peaks: &peaks, wave: if is_playing { &wave } else { &[] }, vis, left, msg: msg.as_deref(), rate, t }),
+                    "AMP" => sd::amp(&mut cx, w, h, &song, &levels[..levels::BANDS], &peaks[..levels::BANDS], t),
+                    "WINAMP" => ad::amp(&mut cx, w, h, &song, &ad::Look { kbps, lens: &lens, levels: &levels, peaks: &peaks, wave: if is_playing { &wave } else { &[] }, vis, left, msg: msg.as_deref(), rate, t, clock: clock.clone() }),
                     "WHEEL" => sd::wheel(&mut cx, w, h, &song),
                     "VINYL" => sd::vinyl(&mut cx, w, h, &song, spin, arm),
                     "CHERRY" => sd::cherry(&mut cx, w, h, &song, t),
@@ -672,7 +779,7 @@ fn tick(weak: &Weak<AppWindow>) {
                 (pix, hits, None)
             };
             let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(pix.data(), pw, ph);
-            Some(Drawn { buf, hits, base, secs: t0.elapsed().as_secs_f64() })
+            Some(Drawn { big, buf, hits, base, secs: t0.elapsed().as_secs_f64() })
         });
     });
 }
@@ -694,14 +801,15 @@ pub fn bench() {
     time("new pixmap", &mut || {
         let _ = Pixmap::new(w as u32, h as u32);
     });
-    for k in ["AMP", "WHEEL", "VINYL", "CHERRY"] {
+    for k in ["AMP", "WINAMP", "WHEEL", "VINYL", "CHERRY"] {
         let pal = palette(k);
         for (lname, layer) in [("still", sd::BASE), ("moving", sd::TOP)] {
         time(&format!("{k} {lname}"), &mut || {
             let mut pix = Pixmap::new(w as u32, h as u32).unwrap();
             let mut cx = Ctx { pix: &mut pix, t: Transform::identity(), k: 1.0, fonts: &fonts, cover: None, pal, layer };
             match k {
-                "AMP" => ad::amp(&mut cx, w, h, &song, &ad::Look { levels: &levels, peaks: &levels, wave: &[], vis: 0, left: false, msg: None, rate: 48000, t: 1.0 }),
+                "AMP" => sd::amp(&mut cx, w, h, &song, &levels[..16], &levels[..16], 1.0),
+                "WINAMP" => ad::amp(&mut cx, w, h, &song, &ad::Look { kbps: 192, lens: &[], levels: &levels, peaks: &levels, wave: &[], vis: 0, left: false, msg: None, rate: 48000, t: 1.0, clock: ad::Clock::default() }),
                 "WHEEL" => sd::wheel(&mut cx, w, h, &song),
                 "VINYL" => sd::vinyl(&mut cx, w, h, &song, 30.0, 0.3),
                 _ => sd::cherry(&mut cx, w, h, &song, 1.0),

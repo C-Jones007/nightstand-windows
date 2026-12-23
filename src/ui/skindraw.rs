@@ -69,15 +69,17 @@ pub struct Hits {
     pub wheel: Option<(f32, f32, f32)>,
     /// The song list: click a row to jump to that song, turn the mouse wheel over it to scroll.
     pub list: Option<ListHit>,
-    /// The Retro Amp's equalizer window.
+    /// The amps' equalizer window.
     pub eq: Option<EqHit>,
-    /// The Retro Amp's time (played or left), its picture of the sound, and its scroll bar.
+    /// Winamp: the time (played or left), the picture of the sound, and the scroll bar.
     pub time: Option<(f32, f32, f32, f32)>,
     pub vis: Option<(f32, f32, f32, f32)>,
     pub bar: Option<(f32, f32, f32, f32)>,
+    /// Winamp's own buttons on the full-screen clock: previous, play / pause, next, like.
+    pub keys: Option<[(f32, f32, f32, f32); 4]>,
 }
 
-/// Where the Retro Amp drew its equalizer: its buttons (x, y, w, h) and the sliders.
+/// Where an amp skin drew its equalizer: its buttons (x, y, w, h) and the sliders.
 #[derive(Default, Clone, Copy)]
 pub struct EqHit {
     pub on: (f32, f32, f32, f32),
@@ -296,6 +298,217 @@ fn oval(cx: &mut Ctx, x: f32, y: f32, rx: f32, ry: f32, rot_deg: f32, col: tiny_
             fill(cx.pix, &p, &solid(col), cx.t.pre_concat(Transform::from_rotate_at(rot_deg, x, y)));
         }
     }
+}
+
+// ---- Retro Amp --------------------------------------------------------------------------------
+
+const GREEN: u32 = 0xFF2BE36B;
+const DIM: u32 = 0xFF1C4A2C;
+const GOLD: u32 = 0xFFD8C57A;
+
+fn amp_window(cx: &mut Ctx, x: f32, y: f32, w: f32, h: f32, title: &str) {
+    rect(cx.pix, x, y, w, h, &shader_paint(vgrad(y, y + h, &[(0.0, 0xFF3E3E56), (1.0, 0xFF26263A)])), cx.t);
+    fill_rect(cx, x, y, w, 1.5, ca(0xFFFFFFFF, 0x88));
+    fill_rect(cx, x, y, 1.5, h, ca(0xFFFFFFFF, 0x88));
+    fill_rect(cx, x, y + h - 1.5, w, 1.5, ca(0xFF000000, 0xAA));
+    fill_rect(cx, x + w - 1.5, y, 1.5, h, ca(0xFF000000, 0xAA));
+    for i in 0..4 {
+        let ly = y + 4.0 + 14.0 * (0.2 + 0.2 * i as f32);
+        line(cx.pix, x + 4.0, ly, x + w - 4.0, ly, 1.0, ca(GOLD, 140), false, cx.t);
+    }
+    let t = txt(cx, title, 9.5, Weight::MonoBold, 0.0);
+    let tx = x + (w - t.width) / 2.0;
+    fill_rect(cx, tx - 6.0, y + 4.0, t.width + 12.0, 14.0, c(0xFF33334A));
+    put(cx, &t, tx, y + 4.0 + (14.0 - t.height) / 2.0, c(GOLD));
+}
+
+/// A grey Retro Amp button with a short label (lit: green text).
+fn amp_btn(cx: &mut Ctx, r: (f32, f32, f32, f32), label: &str, lit: bool) {
+    let (x, y, w, h) = r;
+    rect(cx.pix, x, y, w, h, &shader_paint(vgrad(y, y + h, &[(0.0, 0xFFD6D6E2), (1.0, 0xFF9696AA)])), cx.t);
+    fill_rect(cx, x, y, w, 1.0, ca(0xFFFFFFFF, 0xCC));
+    fill_rect(cx, x, y, 1.0, h, ca(0xFFFFFFFF, 0xCC));
+    fill_rect(cx, x, y + h - 1.0, w, 1.0, ca(0xFF000000, 0xAA));
+    fill_rect(cx, x + w - 1.0, y, 1.0, h, ca(0xFF000000, 0xAA));
+    let t = txt(cx, label, 10.0, Weight::MonoBold, w - 8.0);
+    put(cx, &t, x + (w - t.width) / 2.0, y + (h - t.height) / 2.0, c(if lit { 0xFF0E8A3A } else { 0xFF1A1A24 }));
+}
+
+/// The Retro Amp's equalizer window: ON, the preset (click for the next), FLAT, and ten band
+/// sliders to drag. The frame is still (base); the settings are drawn each time (top).
+fn amp_eq(cx: &mut Ctx, x: f32, y: f32, w: f32, h: f32) -> EqHit {
+    use crate::audio::eq;
+    let by = y + 26.0;
+    let on = (x + 10.0, by, 40.0, 18.0);
+    let reset = (x + w - 56.0, by, 46.0, 18.0);
+    let preset = (x + 56.0, by, (w - 56.0 - 62.0).max(20.0), 18.0);
+    let (gx, gy, gw) = (x + 10.0, by + 26.0, w - 20.0);
+    let gh = (y + h - 10.0 - gy).max(40.0);
+    let sh = gh - 18.0 - 14.0;
+    let bw = gw / 10.0;
+    let hit = EqHit { on, preset, reset, x0: gx, band_w: bw, y0: gy + 8.0, h: sh, ..Default::default() };
+    if cx.base() {
+        amp_window(cx, x, y, w, h, "EQUALIZER");
+        fill_rect(cx, gx, gy, gw, gh, c(0xFF000000));
+        stroke_rect(cx, gx, gy, gw, gh, ca(0xFF000000, 0xAA), 1.0);
+        for (i, l) in eq::FREQ_LABELS.iter().enumerate() {
+            let t = txt(cx, l, 9.5, Weight::Mono, 0.0);
+            put(cx, &t, gx + bw * i as f32 + (bw - t.width) / 2.0, gy + gh - t.height - 3.0, c(GOLD));
+        }
+        let mid = hit.y0 + sh / 2.0;
+        for yy in [hit.y0, mid, hit.y0 + sh] {
+            fill_rect(cx, gx + 2.0, yy, gw - 4.0, 1.0, c(DIM));
+        }
+        for i in 0..10 {
+            let mx = gx + bw * (i as f32 + 0.5);
+            fill_rect(cx, mx - 2.0, hit.y0, 4.0, sh, c(0xFF1A1A26));
+        }
+    }
+    if cx.top() {
+        let e = eq::get();
+        amp_btn(cx, on, "ON", e.on);
+        amp_btn(cx, preset, &e.preset.to_uppercase(), e.on);
+        amp_btn(cx, reset, "FLAT", false);
+        let mid = hit.y0 + sh / 2.0;
+        for (i, v) in e.bands.iter().enumerate() {
+            let mx = gx + bw * (i as f32 + 0.5);
+            let ky = hit.y0 + sh * (0.5 - v / (2.0 * eq::RANGE_DB));
+            let col = if e.on { GREEN } else { 0xFF3A6A4A };
+            let (top, bot) = if ky < mid { (ky, mid) } else { (mid, ky) };
+            fill_rect(cx, mx - 2.0, top, 4.0, (bot - top).max(1.0), c(col));
+            let kw = (bw - 6.0).min(18.0);
+            rect(cx.pix, mx - kw / 2.0, ky - 4.0, kw, 8.0, &shader_paint(vgrad(ky - 4.0, ky + 4.0, &[(0.0, 0xFFF0E09A), (1.0, 0xFFA89448)])), cx.t);
+            stroke_rect(cx, mx - kw / 2.0, ky - 4.0, kw, 8.0, ca(0xFF000000, 0xAA), 1.0);
+        }
+    }
+    hit
+}
+
+pub fn amp(cx: &mut Ctx, full_w: f32, h: f32, s: &Song, levels: &[f32], peaks: &[f32], t_anim: f64) -> Hits {
+    let mut hits = Hits::default();
+    // Wide enough: the player and the equalizer side by side; the song list under both.
+    let split = full_w >= 560.0;
+    let w = if split { ((full_w - 6.0) * 0.56).floor() } else { full_w };
+    let main_h = (h * 0.62).max(200.0);
+    let (lx, ly, lw, lh) = (10.0, 24.0, w - 20.0, main_h - 70.0);
+    if cx.base() {
+        amp_window(cx, 0.0, 0.0, w, main_h, "NIGHTSTAND AMP");
+        fill_rect(cx, lx, ly, lw, lh, c(0xFF000000));
+        stroke_rect(cx, lx, ly, lw, lh, ca(0xFF000000, 0xAA), 1.0);
+    }
+    // Time and play state.
+    let time = txt(cx, &mmss(s.pos_ms), (lh * 0.42).min(64.0), Weight::MonoBold, 0.0);
+    let sy = ly + 12.0 + time.height + 8.0;
+    if !cx.top() {
+    } else if s.is_playing {
+        put(cx, &time, lx + 14.0, ly + 10.0, c(GREEN));
+
+        play_glyph(cx, lx + 14.0, sy, 11.0, true, c(GREEN));
+    } else if s.play_when_ready {
+        put(cx, &time, lx + 14.0, ly + 10.0, c(GREEN));
+        for i in 0..3 {
+            dot(cx.pix, lx + 16.0 + i as f32 * 5.0, sy + 4.0, 1.4, c(GREEN), cx.t);
+        }
+    } else {
+        put(cx, &time, lx + 14.0, ly + 10.0, c(GREEN));
+        play_glyph(cx, lx + 14.0, sy, 11.0, false, c(GREEN));
+    }
+    // Scrolling title.
+    let (ix, iy, iw) = (lx + time.width + 34.0, ly + 10.0, (lw - time.width - 48.0).max(10.0));
+    let marquee = format!(
+        "{}{}{}{} ***  ",
+        if s.index >= 0 { format!("{}. ", s.index + 1) } else { String::new() },
+        s.artist,
+        if s.artist.is_empty() { "" } else { " - " },
+        s.title
+    );
+    let mt = txt(cx, &marquee, 15.0, Weight::Mono, 0.0);
+    let off = if mt.width > iw { ((t_anim * 40.0) % mt.width as f64) as f32 } else { 0.0 };
+    if cx.top() {
+        clipped(cx, ix, iy, iw, 22.0, |cx| {
+            put(cx, &mt, ix - off, iy + 2.0, c(GREEN));
+            if mt.width > iw {
+                put(cx, &mt, ix - off + mt.width, iy + 2.0, c(GREEN));
+            }
+        });
+    }
+    if cx.base() {
+        let kbps = txt(cx, "128 kbps   44 kHz   stereo", 11.0, Weight::Mono, 0.0);
+        put(cx, &kbps, ix, iy + 22.0 + 4.0, c(DIM));
+    }
+    // Bars: the whole width of the display under the time (no empty corner under it).
+    let by = (sy + 22.0).max(iy + 22.0 + 24.0);
+    let (bx, bwid) = (lx + 14.0, lw - 28.0);
+    let bottom = ly + lh - 24.0;
+    let bh_all = (bottom - by).max(20.0);
+    let bw = bwid / levels.len() as f32;
+    for i in 0..if cx.top() { levels.len() } else { 0 } {
+        let bh = bh_all * levels[i];
+        let x = bx + i as f32 * bw + 1.0;
+        let segs = (bh / 4.0) as i32;
+        for sg in 0..segs {
+            let y = bottom - (sg + 1) as f32 * 4.0;
+            let k = sg as f32 / (bh_all / 4.0).max(1.0);
+            let col = if k > 0.8 { 0xFFE34B2B } else if k > 0.55 { 0xFFE3C82B } else { GREEN };
+            fill_rect(cx, x, y, bw - 2.0, 3.0, c(col));
+        }
+        fill_rect(cx, x, bottom - bh_all * peaks[i] - 2.0, bw - 2.0, 2.0, c(GOLD));
+    }
+    // Seek groove.
+    let (sx, sy, sw) = (10.0, ly + lh + 12.0, w - 20.0);
+    hits.seek = Some((sx, sy, sw, 18.0));
+    if cx.base() {
+        fill_rect(cx, sx, sy + 6.0, sw, 6.0, c(0xFF1A1A26));
+        stroke_rect(cx, sx, sy + 6.0, sw, 6.0, ca(0xFFFFFFFF, 0x88), 1.0);
+        let dur = txt(cx, &if s.dur_ms > 0 { mmss(s.dur_ms) } else { "--:--".into() }, 11.0, Weight::Mono, 0.0);
+        put(cx, &dur, w - 10.0 - dur.width, ly + lh - dur.height - 4.0, c(GOLD));
+    }
+    if cx.top() {
+        let tx = sx + sw * s.frac();
+        rect(cx.pix, tx - 12.0, sy, 24.0, 18.0, &shader_paint(vgrad(sy, sy + 18.0, &[(0.0, 0xFFF0E09A), (1.0, 0xFFA89448)])), cx.t);
+        stroke_rect(cx, tx - 12.0, sy, 24.0, 18.0, ca(0xFF000000, 0xAA), 1.0);
+    }
+
+    if split {
+        hits.eq = Some(amp_eq(cx, w + 6.0, 0.0, full_w - w - 6.0, main_h));
+    }
+    let w = full_w;
+
+    // Playlist window: the songs coming up.
+    let top = main_h + 8.0;
+    // The buttons are on the bottom player bar now, so the list goes down to the bottom.
+    let lh2 = (h - top - 4.0).max(60.0);
+    if lh2 < 70.0 {
+        return hits;
+    }
+    let (nx, ny, nw, nh) = (8.0, top + 22.0, w - 16.0, lh2 - 30.0);
+    let rows = (nh / 18.0) as usize;
+    let first = s.scroll.min(s.queue.len().saturating_sub(1));
+    hits.list = Some(ListHit { x: nx, y: ny, w: nw, h: nh, row_y: ny + 2.0, row_h: 18.0, rows, first, skip: 0 });
+    if !cx.base() {
+        return hits;
+    }
+    amp_window(cx, 0.0, top, w, lh2, "PLAYLIST");
+    fill_rect(cx, nx, ny, nw, nh, c(0xFF000000));
+    clipped(cx, nx, ny, nw, nh, |cx| {
+        for (i, (artist, title)) in s.queue.iter().skip(first).take(rows).enumerate() {
+            let at = first + i;
+            if at == 0 {
+                fill_rect(cx, nx, ny + 2.0 + i as f32 * 18.0, nw, 18.0, c(0xFF0000C6));
+            }
+            let line_s = format!("{}. {} - {}", s.queue_start + at + 1, artist, title);
+            let t = txt(cx, &line_s, 13.0, Weight::Mono, nw - 12.0);
+            put(cx, &t, nx + 6.0, ny + 4.0 + i as f32 * 18.0, c(if at == 0 { 0xFFFFFFFF } else { GREEN }));
+        }
+    });
+    // A small scroll bar when there are more songs than rows.
+    let total = s.queue.len();
+    if total > rows && rows > 0 {
+        let th = (nh * rows as f32 / total as f32).max(14.0);
+        let ty = ny + (nh - th) * first as f32 / (total - rows).max(1) as f32;
+        fill_rect(cx, nx + nw - 4.0, ty.min(ny + nh - th), 3.0, th, c(DIM));
+    }
+    hits
 }
 
 // ---- Click Wheel ------------------------------------------------------------------------------

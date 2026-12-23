@@ -548,6 +548,10 @@ fn tick(weak: &Weak<AppWindow>) {
                     });
                 }
             }
+            // The Winamp skin draws its own clock (see skins.rs).
+            if scene == Scene::Amp && face == "AMP" && e.skin.get() == "WINAMP" {
+                continue;
+            }
             // The clock.
             let fi = which + 1;
             let (w, h) = s.sizes[fi];

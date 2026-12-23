@@ -1,5 +1,6 @@
-//! The Retro Amp skin: a late-1990s desktop player drawn in big pixels: player, equalizer and
-//! playlist on the Playing page, and the parts of the side bar and the bottom bar (`part`).
+//! The Winamp skin: a late-1990s desktop player drawn in big pixels: player, equalizer and
+//! playlist, with a big clock over them when the clock is full screen, and
+//! the parts of the side bar, the bottom bar and Settings (`part`).
 //! Everything is placed on a grid; one grid step is a whole number of screen pixels, so all
 //! edges stay sharp.
 
@@ -30,6 +31,30 @@ pub struct Look<'a> {
     pub msg: Option<&'a str>,
     pub rate: u32,
     pub t: f64,
+    pub clock: Clock,
+    /// The song file's own quality (0 = not known yet).
+    pub kbps: u32,
+    /// The listed songs' lengths in ms (0 = not known yet).
+    pub lens: &'a [i64],
+}
+
+/// The full-screen clock's window, over the player.
+#[derive(Default, Clone)]
+pub struct Clock {
+    pub big: bool,
+    /// The Winamp background: a black display. Otherwise another picture is laid over it.
+    pub plain: bool,
+    /// The green digits are drawn here (the Amp face on the black display).
+    pub drawn: bool,
+    pub hour: u32,
+    pub min: u32,
+    pub sec: u32,
+    /// "AM", "PM", or empty for a 24-hour clock.
+    pub half: &'static str,
+    pub weekday: String,
+    pub date: String,
+    /// The digits' colour.
+    pub col: u32,
 }
 
 // ---- Pixels -----------------------------------------------------------------------------------
@@ -40,6 +65,8 @@ pub struct Px<'a> {
     p: i32,
     /// Only draw between these columns (screen pixels).
     clip: (i32, i32),
+    /// Where this drawing's own corner is (grid steps).
+    o: (i32, i32),
 }
 
 fn mix(a: u32, b: u32, t: f32) -> u32 {
@@ -53,7 +80,11 @@ fn mix(a: u32, b: u32, t: f32) -> u32 {
 impl<'a> Px<'a> {
     pub fn new(pix: &'a mut Pixmap, p: i32) -> Px<'a> {
         let w = pix.width() as i32;
-        Px { pix, p: p.max(1), clip: (0, w) }
+        Px { pix, p: p.max(1), clip: (0, w), o: (0, 0) }
+    }
+
+    fn at(pix: &'a mut Pixmap, p: i32, o: (i32, i32)) -> Px<'a> {
+        Px { o, ..Px::new(pix, p) }
     }
 
     /// A rectangle in screen pixels, laid over what is there.
@@ -84,12 +115,13 @@ impl<'a> Px<'a> {
 
     fn r(&mut self, x: i32, y: i32, w: i32, h: i32, col: u32) {
         let p = self.p;
-        self.raw(x * p, y * p, w * p, h * p, col);
+        self.raw((x + self.o.0) * p, (y + self.o.1) * p, w * p, h * p, col);
     }
 
     /// Colours from top to bottom.
     fn grad(&mut self, x: i32, y: i32, w: i32, h: i32, cols: &[u32]) {
         let p = self.p;
+        let (x, y) = (x + self.o.0, y + self.o.1);
         let n = (h * p).max(1);
         for i in 0..n {
             let f = i as f32 / (n - 1).max(1) as f32 * (cols.len() - 1) as f32;
@@ -147,16 +179,21 @@ impl<'a> Px<'a> {
         self.text(title, tx + 4, y + 5, WHITE);
     }
 
-    fn text(&mut self, s: &str, mut x: i32, y: i32, col: u32) {
+    fn text(&mut self, s: &str, x: i32, y: i32, col: u32) {
+        self.text_z(s, x, y, 1, col);
+    }
+
+    /// Letters z times as big (5 x 5 steps times z), with a wider gap when they are big.
+    fn text_z(&mut self, s: &str, mut x: i32, y: i32, z: i32, col: u32) {
         for ch in s.chars() {
             for (row, bits) in glyph(ch.to_ascii_uppercase()).unwrap_or([0; 5]).iter().enumerate() {
                 for k in 0..5 {
                     if (bits >> (4 - k)) & 1 == 1 {
-                        self.r(x + k, y + row as i32, 1, 1, col);
+                        self.r(x + k * z, y + row as i32 * z, z, z, col);
                     }
                 }
             }
-            x += 5;
+            x += if z > 1 { 6 * z } else { 5 };
         }
     }
 
@@ -265,6 +302,17 @@ impl<'a> Px<'a> {
         }
     }
 
+    /// The gold seek bar, v from 0 to 1.
+    fn seek(&mut self, (x, y, w, h): (i32, i32, i32, i32), v: f32) {
+        self.well(x, y, w, h, 0xFF1A1A28);
+        self.r(x + 2, y + h / 2, w - 4, 1, 0xFF3C3C58);
+        let x = x + (v * (w - SEEK_THUMB) as f32).round() as i32;
+        self.bevel((x, y, SEEK_THUMB, h), 0xFFF0DEA0, 0xFFA08A48, 0xFFFFF6CC, 0xFF4A3E18);
+        for d in [9, 11, 13] {
+            self.r(x + d, y + 2, 1, h - 4, 0xFF6A5A28);
+        }
+    }
+
     fn moon(&mut self, x: i32, y: i32) {
         for (i, (a, w)) in [(3, 4), (2, 3), (1, 3), (1, 3), (0, 3), (0, 3), (0, 3), (1, 3), (1, 4), (2, 8), (3, 6)].iter().enumerate() {
             self.r(x + a, y + i as i32, *w, 1, GOLD);
@@ -359,7 +407,7 @@ fn plain(s: &str) -> Option<String> {
 
 /// Screen pixels per grid step for a page of this size: about 2 at 100%, bigger when there is room.
 fn step(w: f32, h: f32, k: f32) -> i32 {
-    ((w * k / 340.0).min(h * k / 250.0) as i32).max((1.7 * k).round() as i32).max(1)
+    ((w * k / 500.0).min(h * k / 250.0) as i32).max((1.7 * k).round() as i32).max(1)
 }
 
 const BAR_COLORS: [u32; 16] = [
@@ -367,23 +415,139 @@ const BAR_COLORS: [u32; 16] = [
     0xFFCE2910, 0xFFEF3110,
 ];
 
-pub fn amp(cx: &mut Ctx, full_w: f32, h: f32, s: &Song, look: &Look) -> Hits {
-    let mut hits = Hits::default();
-    let p = step(full_w, h, cx.k);
-    let u = p as f32 / cx.k;
-    let (gw, gh) = ((full_w / u).ceil() as i32, (h / u).ceil() as i32);
-    let mh = ((gh as f32 * 0.46) as i32).clamp(116, 160);
+/// Where the windows are, in grid steps (x, y, w, h).
+struct Frame {
+    p: i32,
+    /// One grid step in window units.
+    u: f32,
+    clock: Option<Rect>,
+    player: Rect,
+    equalizer: Option<Rect>,
+    playlist: Rect,
+}
+
+type Rect = (i32, i32, i32, i32);
+
+fn frame(w: f32, h: f32, k: f32, big: bool) -> Frame {
+    if big {
+        // The clock over the amp.
+        let p = ((w * k / 560.0).min(h * k / 330.0) as i32).max((1.7 * k).round() as i32).max(1);
+        let u = p as f32 / k;
+        let (gw, gh) = ((w / u).ceil() as i32, (h / u).ceil() as i32);
+        let mh = (gh * 42 / 100).clamp(120, 170);
+        let y = gh - mh;
+        let three = gw >= 540;
+        let w1 = if three { gw * 32 / 100 } else { gw / 2 };
+        let w2 = if three { gw * 36 / 100 } else { 0 };
+        return Frame {
+            p,
+            u,
+            clock: Some((0, 0, gw, y)),
+            player: (0, y, w1, mh),
+            equalizer: three.then_some((w1, y, w2, mh)),
+            playlist: (w1 + w2, y, gw - w1 - w2, mh),
+        };
+    }
+    let p = step(w, h, k);
+    let u = p as f32 / k;
+    let (gw, gh) = ((w / u).ceil() as i32, (h / u).ceil() as i32);
+    let mh = ((gh as f32 * 0.46) as i32).clamp(116, 176);
     // The equalizer needs a little more room than the player until the window is wide.
     let w1 = if gw >= 500 { gw / 2 } else { gw * 45 / 100 };
-    let log = |x: i32, y: i32, w: i32, h: i32| (x as f32 * u, y as f32 * u, w as f32 * u, h as f32 * u);
+    Frame {
+        p,
+        u,
+        clock: None,
+        player: (0, 0, w1, mh),
+        equalizer: Some((w1, 0, gw - w1, mh)),
+        playlist: (0, mh, gw, gh - mh),
+    }
+}
 
-    // ---- The player window
+/// The full-screen clock's display (x, y, w, h in window units): another picture or face goes there.
+pub fn clock_area(w: f32, h: f32, k: f32) -> (f32, f32, f32, f32) {
+    let f = frame(w, h, k, true);
+    let (x, y, cw, ch) = f.clock.unwrap_or_default();
+    ((x + 9) as f32 * f.u, (y + 19) as f32 * f.u, (cw - 18) as f32 * f.u, (ch - 27) as f32 * f.u)
+}
+
+pub fn amp(cx: &mut Ctx, w: f32, h: f32, s: &Song, look: &Look) -> Hits {
+    let mut hits = Hits::default();
+    let f = frame(w, h, cx.k, look.clock.big);
+    if let Some(r) = f.clock {
+        clock_panel(cx, f.p, r, &look.clock);
+    }
+    player_window(cx, f.p, f.u, f.player, s, look, &mut hits);
+    if let Some((x, y, w, h)) = f.equalizer {
+        hits.eq = Some(equalizer(cx, f.p, f.u, (x, y), w, h));
+    }
+    playlist(cx, f.p, f.u, f.playlist, s, look.lens, &mut hits);
+    hits
+}
+
+/// The clock window: the weekday, big digits, the seconds as a row of lamps, and the date.
+fn clock_panel(cx: &mut Ctx, p: i32, (x, y, w, h): Rect, c: &Clock) {
+    let (base, top) = (cx.base(), cx.top());
+    let mut g = Px::at(cx.pix, p, (x, y));
+    let (lx, ly, lw, lh) = (8, 18, w - 16, h - 25);
+    if base {
+        g.window(0, 0, w, h, "CLOCK");
+        g.well(lx, ly, lw, lh, 0xFF000000);
+    }
+    if !top || !c.drawn {
+        return;
+    }
+    let tz = (h / 70).clamp(1, 3);
+    let pad = 7 * tz;
+    g.text_z(&c.weekday, lx + pad, ly + pad, tz, GOLD);
+    let date_y = ly + lh - pad - 5 * tz;
+    let dw = c.date.len() as i32 * if tz > 1 { 6 * tz } else { 5 };
+    g.text_z(&c.date, lx + (lw - dw) / 2, date_y, tz, GOLD);
+    // The seconds.
+    let n = if lw - 2 * pad >= 180 { 60 } else { 30 };
+    let pitch = (lw - 2 * pad) / n;
+    let (sx, sy) = (lx + (lw - pitch * n + 1) / 2, date_y - 11 * tz);
+    for i in 0..n {
+        let lit = i * 60 / n <= c.sec as i32;
+        g.r(sx + i * pitch, sy, (pitch - 1).max(1), 6 * tz, if lit { c.col } else { 0xFF182129 });
+    }
+    // The time, as big as fits.
+    let top_y = ly + pad + 5 * tz;
+    let room = sy - top_y;
+    let hw = if c.half.is_empty() { 0 } else { 14 * tz };
+    let z = ((lw - 2 * pad - hw) / 54).min((room - 10 * tz) / 13).max(1);
+    let (dx, dy) = (lx + (lw - 54 * z - hw) / 2, top_y + (room - 13 * z + 1) / 2);
+    let off = mix(0xFF000000, c.col, 0.09);
+    let hide = !c.half.is_empty() && c.hour < 10;
+    for (n, at) in [(c.hour / 10, 0), (c.hour % 10, 12), (c.min / 10, 30), (c.min % 10, 42)] {
+        for i in 0..7 {
+            let q = SEGMENTS[i];
+            if !lit(n as i64, i) || (hide && at == 0) {
+                g.r(dx + (at + q[0]) * z, dy + q[1] * z, q[2] * z, q[3] * z, off);
+            }
+        }
+        if !(hide && at == 0) {
+            g.digit(n as i64, dx + at * z, dy, z, c.col);
+        }
+    }
+    g.r(dx + 24 * z, dy + 3 * z, 2 * z, 2 * z, c.col);
+    g.r(dx + 24 * z, dy + 8 * z, 2 * z, 2 * z, c.col);
+    if hw > 0 {
+        g.text_z(c.half, dx + 54 * z + 4 * tz, dy + 13 * z - 5 * tz, tz, GOLD);
+    }
+}
+
+/// The player window. Full screen it has its own seek bar and buttons (there is no bottom bar).
+fn player_window(cx: &mut Ctx, p: i32, u: f32, (ox, oy, w1, mh): Rect, s: &Song, look: &Look, hits: &mut Hits) {
+    let o = (ox, oy);
+    let foot = if look.clock.big { 32 } else { 0 };
+    let log = |x: i32, y: i32, w: i32, h: i32| ((x + ox) as f32 * u, (y + oy) as f32 * u, w as f32 * u, h as f32 * u);
     let (lx, lw) = (8, w1 - 16);
-    let z = if lw >= 146 { 2 } else { 1 };
+    let z = if lw >= 146 && mh - foot >= 108 { 2 } else { 1 };
     let row = 25 + 13 * z + 5;
     let title_y = row + 13;
     let (vx, vy, vw) = (lx + 5, title_y + 11, lw - 10);
-    let vh = (mh - 13 - vy).max(10);
+    let vh = (mh - 13 - foot - vy).max(8);
     let cxs = lx + 32 + if z == 2 && lw > 160 { 4 } else { 0 };
     hits.time = Some(log(cxs - 2, 23, 55 * z, 13 * z + 4));
     hits.vis = Some(log(vx, vy, vw, vh));
@@ -397,13 +561,29 @@ pub fn amp(cx: &mut Ctx, full_w: f32, h: f32, s: &Song, look: &Look) -> Hits {
     };
     let pixel_title = plain(&marquee);
     if cx.base() {
-        let mut g = Px::new(cx.pix, p);
+        let mut g = Px::at(cx.pix, p, o);
         g.window(0, 0, w1, mh, "NIGHTSTAND");
-        g.well(lx, 18, lw, mh - 25, 0xFF000000);
+        g.well(lx, 18, lw, mh - 25 - foot, 0xFF000000);
         g.r(lx + 1, row + 9, lw - 2, 1, 0xFF2A2A3C);
     }
     if cx.top() {
-        let mut g = Px::new(cx.pix, p);
+        let mut g = Px::at(cx.pix, p, o);
+        if foot > 0 {
+            let seek = (lx, mh - 36, lw, 9);
+            g.seek(seek, if s.dur_ms > 0 { (s.pos_ms as f32 / s.dur_ms as f32).clamp(0.0, 1.0) } else { 0.0 });
+            hits.seek = Some(log(seek.0, seek.1, seek.2, seek.3));
+            let kw = ((lw - 12) / 4).min(34);
+            let kx = lx + (lw - kw * 4 - 12) / 2;
+            let at = |i: i32| (kx + i * (kw + 4), mh - 24, kw, 16);
+            g.key(at(0), "prev", false, false);
+            g.key(at(1), if s.play_when_ready { "pause" } else { "play" }, false, false);
+            g.key(at(2), "next", false, false);
+            g.key(at(3), "heart", s.liked, false);
+            hits.keys = Some([0, 1, 2, 3].map(|i| {
+                let b = at(i);
+                log(b.0, b.1, b.2, b.3)
+            }));
+        }
         let (sign, word, col) = if s.is_playing {
             ("play", "PLAYING", GREEN)
         } else if s.play_when_ready {
@@ -417,13 +597,24 @@ pub fn amp(cx: &mut Ctx, full_w: f32, h: f32, s: &Song, look: &Look) -> Hits {
         let left = look.left && s.dur_ms > 0;
         g.clock(if left { s.dur_ms - s.pos_ms } else { s.pos_ms }.max(0) / 1000, left, cxs, 25, z);
         g.text(word, lx + 6, row, if s.is_playing { GREEN } else { AMBER });
-        if lw >= 125 && look.rate > 0 {
-            g.text_mid(&format!("{} KHZ", look.rate / 1000), lx, lw + 4, row, 0xFF8A8AA8);
+        // Wide: the sound's facts in a column at the right. Narrow: beside the word.
+        let khz = if look.rate > 0 { format!("{} KHZ", look.rate / 1000) } else { String::new() };
+        let kbps = if look.kbps > 0 { format!("{} KBPS", look.kbps) } else { String::new() };
+        let right = |t: &str| lx + lw - 6 - t.len() as i32 * 5;
+        let stereo = if s.is_playing { GREEN } else { DIM_GREEN };
+        if lw >= 206 {
+            g.text(&kbps, right(&kbps), 25, 0xFF8A8AA8);
+            g.text(&khz, right(&khz), 35, 0xFF8A8AA8);
+            g.text("STEREO", right("STEREO"), 45, stereo);
+        } else {
+            if lw >= 125 {
+                g.text_mid(&khz, lx, lw + 4, row, 0xFF8A8AA8);
+            }
+            g.text("STEREO", right("STEREO"), row, stereo);
         }
-        g.text("STEREO", lx + lw - 36, row, if s.is_playing { GREEN } else { DIM_GREEN });
         // The title, moving when it is too long.
         if let Some(t) = &pixel_title {
-            g.clip = (vx * p, (vx + vw) * p);
+            g.clip = ((vx + ox) * p, (vx + ox + vw) * p);
             let n = t.chars().count() as i32 * 5;
             if n > vw && look.msg.is_none() {
                 let t = format!("{t}  ***  ");
@@ -486,15 +677,12 @@ pub fn amp(cx: &mut Ctx, full_w: f32, h: f32, s: &Song, look: &Look) -> Hits {
             });
         }
     }
-
-    hits.eq = Some(equalizer(cx, p, u, w1, gw - w1, mh));
-    playlist(cx, p, u, (mh, gw, gh - mh), s, &mut hits);
-    hits
 }
 
 /// The equalizer window: ON, FLAT, the curve, PRESETS, the preamp and ten bands to drag.
-fn equalizer(cx: &mut Ctx, p: i32, u: f32, x: i32, w: i32, mh: i32) -> EqHit {
+fn equalizer(cx: &mut Ctx, p: i32, u: f32, o: (i32, i32), w: i32, mh: i32) -> EqHit {
     use crate::audio::eq;
+    let x = 0;
     let e = eq::get();
     let on = (x + 8, 18, 28, 12);
     let flat = (x + 38, 18, 26, 12);
@@ -510,18 +698,18 @@ fn equalizer(cx: &mut Ctx, p: i32, u: f32, x: i32, w: i32, mh: i32) -> EqHit {
     let sy = 38;
     let sh = mh - sy - if stagger { 21 } else { 15 };
     let col_x = |i: usize| x0 + if i > 0 { gap } else { 0 } + (pitch * i as f32 + (pitch - sw as f32) / 2.0).round() as i32;
-    let f = |b: (i32, i32, i32, i32)| (b.0 as f32 * u, b.1 as f32 * u, b.2 as f32 * u, b.3 as f32 * u);
+    let f = |b: Rect| ((b.0 + o.0) as f32 * u, (b.1 + o.1) as f32 * u, b.2 as f32 * u, b.3 as f32 * u);
     let hit = EqHit {
         on: f(on),
         preset: f(presets),
         reset: f(flat),
         pre: f((x0, sy, pitch as i32, sh)),
-        x0: (x0 + gap) as f32 * u + pitch * u,
+        x0: (x0 + gap + o.0) as f32 * u + pitch * u,
         band_w: pitch * u,
-        y0: (sy as f32 + 6.5) * u,
+        y0: ((sy + o.1) as f32 + 6.5) * u,
         h: (sh - 13) as f32 * u,
     };
-    let mut g = Px::new(cx.pix, p);
+    let mut g = Px::at(cx.pix, p, o);
     if cx.layer != super::skindraw::TOP {
         g.window(x, 0, w, mh, "EQUALIZER");
         g.small(flat, "FLAT");
@@ -578,7 +766,7 @@ fn equalizer(cx: &mut Ctx, p: i32, u: f32, x: i32, w: i32, mh: i32) -> EqHit {
 }
 
 /// The playlist window: the songs coming up, with a scroll bar.
-fn playlist(cx: &mut Ctx, p: i32, u: f32, (y, w, h): (i32, i32, i32), s: &Song, hits: &mut Hits) {
+fn playlist(cx: &mut Ctx, p: i32, u: f32, (ox, y, w, h): Rect, s: &Song, lens: &[i64], hits: &mut Hits) {
     let rh = 12;
     let (lx, ly, lw, lh) = (8, y + 17, w - 28, h - 24);
     if lh < rh + 4 {
@@ -589,14 +777,14 @@ fn playlist(cx: &mut Ctx, p: i32, u: f32, (y, w, h): (i32, i32, i32), s: &Song, 
     let max = total.saturating_sub(rows);
     let first = s.scroll.min(max);
     let f = |v: i32| v as f32 * u;
-    hits.list = Some(ListHit { x: f(lx), y: f(ly), w: f(lw), h: f(lh), row_y: f(ly + 2), row_h: f(rh), rows, first, skip: 0 });
+    hits.list = Some(ListHit { x: f(lx + ox), y: f(ly), w: f(lw), h: f(lh), row_y: f(ly + 2), row_h: f(rh), rows, first, skip: 0 });
     let bx = w - 18;
-    hits.bar = (max > 0).then(|| (f(bx), f(ly + 10), f(10), f(lh - 20)));
+    hits.bar = (max > 0).then(|| (f(bx + ox), f(ly + 10), f(10), f(lh - 20)));
     if !cx.base() {
         return;
     }
     {
-        let mut g = Px::new(cx.pix, p);
+        let mut g = Px::at(cx.pix, p, (ox, 0));
         g.window(0, y, w, h, "PLAYLIST");
         g.well(lx, ly, lw, lh, 0xFF000000);
         g.well(bx, ly, 10, lh, 0xFF1A1A28);
@@ -609,8 +797,16 @@ fn playlist(cx: &mut Ctx, p: i32, u: f32, (y, w, h): (i32, i32, i32), s: &Song, 
     for (i, (artist, title)) in s.queue.iter().skip(first).take(rows).enumerate() {
         let at = first + i;
         let sep = if artist.is_empty() { "" } else { " - " };
-        let t = txt(cx, &format!("{}. {artist}{sep}{title}", s.queue_start + at + 1), 7.6 * u, Weight::Normal, f(lw - 12));
-        put(cx, &t, f(lx + 5), f(ly + 2 + i as i32 * rh) + (f(rh) - t.height) / 2.0, c(if at == 0 { WHITE } else { 0xFF00FF00 }));
+        let col = c(if at == 0 { WHITE } else { 0xFF00FF00 });
+        let top = f(ly + 2 + i as i32 * rh);
+        let mut room = f(lw - 12);
+        if let Some(ms) = lens.get(at).filter(|v| **v > 0) {
+            let t = txt(cx, &super::skindraw::mmss(*ms), 7.6 * u, Weight::Normal, 0.0);
+            put(cx, &t, f(lx + ox + lw - 6) - t.width, top + (f(rh) - t.height) / 2.0, col);
+            room -= t.width + f(8);
+        }
+        let t = txt(cx, &format!("{}. {artist}{sep}{title}", s.queue_start + at + 1), 7.6 * u, Weight::Normal, room);
+        put(cx, &t, f(lx + ox + 5), top + (f(rh) - t.height) / 2.0, col);
     }
 }
 
@@ -651,18 +847,35 @@ pub fn part(pix: &mut Pixmap, scale: f32, name: &str, value: f32, on: bool, down
         "word" => g.toggle(all, arg, false, down),
         "toggle" => g.toggle(all, arg, true, on || down),
         "seek" => {
-            g.well(0, 0, fw, fh, 0xFF1A1A28);
-            g.r(2, fh / 2, fw - 4, 1, 0xFF3C3C58);
-            let x = (v * (fw - SEEK_THUMB) as f32).round() as i32;
-            g.bevel((x, 0, SEEK_THUMB, fh), 0xFFF0DEA0, 0xFFA08A48, 0xFFFFF6CC, 0xFF4A3E18);
-            for d in [9, 11, 13] {
-                g.r(x + d, 2, 1, fh - 4, 0xFF6A5A28);
-            }
+            g.seek(all, v);
         }
         "volume" => {
             g.well(0, fh / 2 - 3, fw, 7, 0xFF101018);
             g.r(2, fh / 2 - 1, fw - 4, 3, heat(v));
             g.thumb(((v * (fw - VOLUME_THUMB) as f32).round() as i32, fh / 2 - 5, VOLUME_THUMB, 11), false);
+        }
+        // Settings: a window, a section's title with gold lines after it, a flat button (its
+        // words are laid over it), a card to open, and an upright slider.
+        "win" => g.window(0, 0, fw, fh, arg),
+        "title" => {
+            let y = (fh - 5) / 2;
+            g.text(arg, 0, y, GOLD);
+            let x = arg.len() as i32 * 5 + 5;
+            g.r(x, y + 1, fw - x, 1, 0xFF8A763C);
+            g.r(x, y + 3, fw - x, 1, 0xFF8A763C);
+        }
+        "btn" if on || down => g.bevel(all, 0xFF1A1A28, 0xFF101018, 0xFF101018, 0xFF77799A),
+        "btn" => g.bevel(all, 0xFFD4D6E2, 0xFF8F93A8, WHITE, 0xFF3A3C4C),
+        "gold-btn" if down => g.bevel(all, 0xFFA08A48, 0xFFC8B26C, 0xFF4A3E18, 0xFFFFF6CC),
+        "gold-btn" => g.bevel(all, 0xFFF0DEA0, 0xFFA08A48, 0xFFFFF6CC, 0xFF4A3E18),
+        "card" if down => g.bevel(all, 0xFF40425A, 0xFF4C4E68, 0xFF181824, 0xFF9A9CBA),
+        "card" => g.bevel(all, 0xFF5C5E7C, 0xFF40425A, 0xFF9A9CBA, 0xFF181824),
+        "small" => g.small(all, arg),
+        "band" => {
+            g.well(0, 0, fw, fh, 0xFF101018);
+            g.r((fw - 4) / 2, 2, 4, fh - 4, heat(v));
+            g.r(1, fh / 2, fw - 2, 1, 0xFF6C6C8C);
+            g.thumb((1, 1 + ((1.0 - v) * (fh - 13) as f32).round() as i32, fw - 2, 11), true);
         }
         "left" => g.text(arg, 0, (fh - 5) / 2, GREEN),
         "right" => g.text(arg, fw - arg.len() as i32 * 5, (fh - 5) / 2, GREEN),
