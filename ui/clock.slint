@@ -242,10 +242,14 @@ export component BigClock inherits Rectangle {
     callback leave();
     callback party();
     callback themes();
-    // The Winamp: the clock with the player, the equalizer and the song list under it.
+    // The Winamp: the clock with the bars of the music under it. A click anywhere goes back.
     if Ui.amp: Rectangle {
         background: #2D2D42;
         SkinView { big: true; }
+        TouchArea {
+            clicked => { leave(); }
+            scroll-event(e) => { accept }
+        }
         AmpClock {
             clicked => { leave(); }
             party => { root.party(); }

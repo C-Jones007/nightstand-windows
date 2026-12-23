@@ -418,70 +418,65 @@ const BAR_COLORS: [u32; 16] = [
 /// Where the windows are, in grid steps (x, y, w, h).
 struct Frame {
     p: i32,
-    /// One grid step in window units.
     u: f32,
-    clock: Option<Rect>,
-    player: Rect,
-    equalizer: Option<Rect>,
-    playlist: Rect,
+    clock: Rect,
+    /// Full screen: the music's bars under the clock.
+    bars: Option<Rect>,
+    /// The Playing page: the equalizer, the player and the playlist.
+    amp: Option<[Rect; 3]>,
 }
 
 type Rect = (i32, i32, i32, i32);
 
 fn frame(w: f32, h: f32, k: f32, big: bool) -> Frame {
     if big {
-        // The clock over the amp.
+        // The clock over the bars of the music, nothing to press.
         let p = ((w * k / 560.0).min(h * k / 330.0) as i32).max((1.7 * k).round() as i32).max(1);
         let u = p as f32 / k;
         let (gw, gh) = ((w / u).ceil() as i32, (h / u).ceil() as i32);
-        let mh = (gh * 42 / 100).clamp(120, 170);
-        let y = gh - mh;
-        let three = gw >= 540;
-        let w1 = if three { gw * 32 / 100 } else { gw / 2 };
-        let w2 = if three { gw * 36 / 100 } else { 0 };
-        return Frame {
-            p,
-            u,
-            clock: Some((0, 0, gw, y)),
-            player: (0, y, w1, mh),
-            equalizer: three.then_some((w1, y, w2, mh)),
-            playlist: (w1 + w2, y, gw - w1 - w2, mh),
-        };
+        let mh = (gh * 38 / 100).clamp(80, 200);
+        return Frame { p, u, clock: (0, 0, gw, gh - mh), bars: Some((0, gh - mh, gw, mh)), amp: None };
     }
+    // Four windows, half and half: the clock and the equalizer, the player and the playlist.
     let p = step(w, h, k);
     let u = p as f32 / k;
     let (gw, gh) = ((w / u).ceil() as i32, (h / u).ceil() as i32);
-    let mh = ((gh as f32 * 0.46) as i32).clamp(116, 176);
-    // The equalizer needs a little more room than the player until the window is wide.
-    let w1 = if gw >= 500 { gw / 2 } else { gw * 45 / 100 };
+    let (w1, h1) = (gw / 2, gh / 2);
     Frame {
         p,
         u,
-        clock: None,
-        player: (0, 0, w1, mh),
-        equalizer: Some((w1, 0, gw - w1, mh)),
-        playlist: (0, mh, gw, gh - mh),
+        clock: (0, 0, w1, h1),
+        bars: None,
+        amp: Some([(w1, 0, gw - w1, h1), (0, h1, w1, gh - h1), (w1, h1, gw - w1, gh - h1)]),
     }
 }
 
 /// The full-screen clock's display (x, y, w, h in window units): another picture or face goes there.
 pub fn clock_area(w: f32, h: f32, k: f32) -> (f32, f32, f32, f32) {
     let f = frame(w, h, k, true);
-    let (x, y, cw, ch) = f.clock.unwrap_or_default();
+    let (x, y, cw, ch) = f.clock;
     ((x + 9) as f32 * f.u, (y + 19) as f32 * f.u, (cw - 18) as f32 * f.u, (ch - 27) as f32 * f.u)
 }
 
 pub fn amp(cx: &mut Ctx, w: f32, h: f32, s: &Song, look: &Look) -> Hits {
     let mut hits = Hits::default();
     let f = frame(w, h, cx.k, look.clock.big);
-    if let Some(r) = f.clock {
-        clock_panel(cx, f.p, r, &look.clock);
+    clock_panel(cx, f.p, f.clock, &look.clock);
+    if let Some((x, y, w, h)) = f.bars {
+        let mut g = Px::at(cx.pix, f.p, (x, y));
+        if cx.layer != super::skindraw::TOP {
+            g.window(0, 0, w, h, "NIGHTSTAND");
+            g.well(8, 18, w - 16, h - 25, 0xFF000000);
+        }
+        if cx.layer != super::skindraw::BASE {
+            sound(&mut g, (13, 23, w - 26, h - 35), look, 0);
+        }
     }
-    player_window(cx, f.p, f.u, f.player, s, look, &mut hits);
-    if let Some((x, y, w, h)) = f.equalizer {
-        hits.eq = Some(equalizer(cx, f.p, f.u, (x, y), w, h));
+    if let Some([eq, player, list]) = f.amp {
+        player_window(cx, f.p, f.u, player, s, look, &mut hits);
+        hits.eq = Some(equalizer(cx, f.p, f.u, (eq.0, eq.1), eq.2, eq.3));
+        playlist(cx, f.p, f.u, list, s, look.lens, &mut hits);
     }
-    playlist(cx, f.p, f.u, f.playlist, s, look.lens, &mut hits);
     hits
 }
 
@@ -497,7 +492,8 @@ fn clock_panel(cx: &mut Ctx, p: i32, (x, y, w, h): Rect, c: &Clock) {
     if !top || !c.drawn {
         return;
     }
-    let tz = (h / 70).clamp(1, 3);
+    // The longest date has 17 letters.
+    let tz = (h / 70).min((w - 30) / 102).clamp(1, 3);
     let pad = 7 * tz;
     g.text_z(&c.weekday, lx + pad, ly + pad, tz, GOLD);
     let date_y = ly + lh - pad - 5 * tz;
@@ -515,7 +511,7 @@ fn clock_panel(cx: &mut Ctx, p: i32, (x, y, w, h): Rect, c: &Clock) {
     let top_y = ly + pad + 5 * tz;
     let room = sy - top_y;
     let hw = if c.half.is_empty() { 0 } else { 14 * tz };
-    let z = ((lw - 2 * pad - hw) / 54).min((room - 10 * tz) / 13).max(1);
+    let z = ((lw - 2 * pad - hw) / 54).min((room - 4 * tz) / 13).max(1);
     let (dx, dy) = (lx + (lw - 54 * z - hw) / 2, top_y + (room - 13 * z + 1) / 2);
     let off = mix(0xFF000000, c.col, 0.09);
     let hide = !c.half.is_empty() && c.hour < 10;
@@ -537,17 +533,16 @@ fn clock_panel(cx: &mut Ctx, p: i32, (x, y, w, h): Rect, c: &Clock) {
     }
 }
 
-/// The player window. Full screen it has its own seek bar and buttons (there is no bottom bar).
+/// The player window: the time, what is playing and the picture of the sound.
 fn player_window(cx: &mut Ctx, p: i32, u: f32, (ox, oy, w1, mh): Rect, s: &Song, look: &Look, hits: &mut Hits) {
     let o = (ox, oy);
-    let foot = if look.clock.big { 32 } else { 0 };
     let log = |x: i32, y: i32, w: i32, h: i32| ((x + ox) as f32 * u, (y + oy) as f32 * u, w as f32 * u, h as f32 * u);
     let (lx, lw) = (8, w1 - 16);
-    let z = if lw >= 146 && mh - foot >= 108 { 2 } else { 1 };
+    let z = if lw >= 146 && mh >= 108 { 2 } else { 1 };
     let row = 25 + 13 * z + 5;
     let title_y = row + 13;
     let (vx, vy, vw) = (lx + 5, title_y + 11, lw - 10);
-    let vh = (mh - 13 - foot - vy).max(8);
+    let vh = (mh - 13 - vy).max(8);
     let cxs = lx + 32 + if z == 2 && lw > 160 { 4 } else { 0 };
     hits.time = Some(log(cxs - 2, 23, 55 * z, 13 * z + 4));
     hits.vis = Some(log(vx, vy, vw, vh));
@@ -563,27 +558,11 @@ fn player_window(cx: &mut Ctx, p: i32, u: f32, (ox, oy, w1, mh): Rect, s: &Song,
     if cx.base() {
         let mut g = Px::at(cx.pix, p, o);
         g.window(0, 0, w1, mh, "NIGHTSTAND");
-        g.well(lx, 18, lw, mh - 25 - foot, 0xFF000000);
+        g.well(lx, 18, lw, mh - 25, 0xFF000000);
         g.r(lx + 1, row + 9, lw - 2, 1, 0xFF2A2A3C);
     }
     if cx.top() {
         let mut g = Px::at(cx.pix, p, o);
-        if foot > 0 {
-            let seek = (lx, mh - 36, lw, 9);
-            g.seek(seek, if s.dur_ms > 0 { (s.pos_ms as f32 / s.dur_ms as f32).clamp(0.0, 1.0) } else { 0.0 });
-            hits.seek = Some(log(seek.0, seek.1, seek.2, seek.3));
-            let kw = ((lw - 12) / 4).min(34);
-            let kx = lx + (lw - kw * 4 - 12) / 2;
-            let at = |i: i32| (kx + i * (kw + 4), mh - 24, kw, 16);
-            g.key(at(0), "prev", false, false);
-            g.key(at(1), if s.play_when_ready { "pause" } else { "play" }, false, false);
-            g.key(at(2), "next", false, false);
-            g.key(at(3), "heart", s.liked, false);
-            hits.keys = Some([0, 1, 2, 3].map(|i| {
-                let b = at(i);
-                log(b.0, b.1, b.2, b.3)
-            }));
-        }
         let (sign, word, col) = if s.is_playing {
             ("play", "PLAYING", GREEN)
         } else if s.play_when_ready {
@@ -627,42 +606,7 @@ fn player_window(cx: &mut Ctx, p: i32, u: f32, (ox, oy, w1, mh): Rect, s: &Song,
             }
             g.clip = (0, g.pix.width() as i32);
         }
-        // The picture of the sound.
-        for i in (1..vw).step_by(2) {
-            for j in (1..vh).step_by(2) {
-                g.r(vx + i, vy + j, 1, 1, 0xFF182129);
-            }
-        }
-        if look.vis == 0 && !look.levels.is_empty() {
-            let n = (vw + 1) / 4;
-            let at = |l: &[f32], i: i32| {
-                let f = i as f32 / (n - 1).max(1) as f32 * (l.len() - 1) as f32;
-                let k = (f as usize).min(l.len() - 1);
-                l[k] + (l[(k + 1).min(l.len() - 1)] - l[k]) * (f - k as f32)
-            };
-            for i in 0..n {
-                let x = vx + i * 4;
-                for j in 0..(at(look.levels, i).min(1.0) * vh as f32).round() as i32 {
-                    g.r(x, vy + vh - 1 - j, 3, 1, BAR_COLORS[(j * 16 / vh).min(15) as usize]);
-                }
-                let pk = at(look.peaks, i);
-                if pk > 0.02 {
-                    g.r(x, vy + vh - 1 - ((pk * vh as f32).round() as i32).min(vh - 1), 3, 1, 0xFF969696);
-                }
-            }
-        } else if look.vis == 1 {
-            // Quiet songs are drawn bigger (up to 20 times), so the line always moves.
-            let loudest = look.wave.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-            let gain = (0.45 / loudest.max(0.0225)).max(0.45);
-            let mut last: Option<i32> = None;
-            for i in 0..vw {
-                let v = look.wave.get((i as usize * look.wave.len()) / vw.max(1) as usize).copied().unwrap_or(0.0) * gain;
-                let y = (vy + vh / 2 - (v * vh as f32).round() as i32).clamp(vy, vy + vh - 1);
-                let q = last.unwrap_or(y);
-                g.r(vx + i, y.min(q), 1, (y - q).abs() + 1, WHITE);
-                last = Some(y);
-            }
-        }
+        sound(&mut g, (vx, vy, vw, vh), look, look.vis);
         if pixel_title.is_none() {
             // Letters the pixel font does not have: the normal font, in green.
             let t = txt(cx, &marquee, 8.0 * u, Weight::Normal, 0.0);
@@ -675,6 +619,48 @@ fn player_window(cx: &mut Ctx, p: i32, u: f32, (ox, oy, w1, mh): Rect, s: &Song,
                     put(cx, &t, x - off + t.width + gap, y + (h - t.height) / 2.0, c(GREEN));
                 }
             });
+        }
+    }
+}
+
+/// The picture of the sound: 0 bars, 1 line, else only the dots.
+fn sound(g: &mut Px, (vx, vy, vw, vh): Rect, look: &Look, vis: u8) {
+    for i in (1..vw).step_by(2) {
+        for j in (1..vh).step_by(2) {
+            g.r(vx + i, vy + j, 1, 1, 0xFF182129);
+        }
+    }
+    if vis == 0 && !look.levels.is_empty() {
+        // Full screen the bars are wider, one for each measured frequency.
+        let pitch = if look.clock.big { ((vw + 1) / look.levels.len() as i32).max(4) } else { 4 };
+        let n = (vw + 1) / pitch;
+        let x0 = vx + (vw + 1 - n * pitch) / 2;
+        let at = |l: &[f32], i: i32| {
+            let f = i as f32 / (n - 1).max(1) as f32 * (l.len() - 1) as f32;
+            let k = (f as usize).min(l.len() - 1);
+            l[k] + (l[(k + 1).min(l.len() - 1)] - l[k]) * (f - k as f32)
+        };
+        for i in 0..n {
+            let x = x0 + i * pitch;
+            for j in 0..(at(look.levels, i).min(1.0) * vh as f32).round() as i32 {
+                g.r(x, vy + vh - 1 - j, pitch - 1, 1, BAR_COLORS[(j * 16 / vh).min(15) as usize]);
+            }
+            let pk = at(look.peaks, i);
+            if pk > 0.02 {
+                g.r(x, vy + vh - 1 - ((pk * vh as f32).round() as i32).min(vh - 1), pitch - 1, 1, 0xFF969696);
+            }
+        }
+    } else if vis == 1 {
+        // Quiet songs are drawn bigger (up to 20 times), so the line always moves.
+        let loudest = look.wave.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        let gain = (0.45 / loudest.max(0.0225)).max(0.45);
+        let mut last: Option<i32> = None;
+        for i in 0..vw {
+            let v = look.wave.get((i as usize * look.wave.len()) / vw.max(1) as usize).copied().unwrap_or(0.0) * gain;
+            let y = (vy + vh / 2 - (v * vh as f32).round() as i32).clamp(vy, vy + vh - 1);
+            let q = last.unwrap_or(y);
+            g.r(vx + i, y.min(q), 1, (y - q).abs() + 1, WHITE);
+            last = Some(y);
         }
     }
 }

@@ -342,15 +342,6 @@ fn pointer(ui: &AppWindow, what: i32, x: f32, y: f32) {
                     return;
                 }
             }
-            if let Some(i) = hits.keys.and_then(|k| k.iter().position(|r| sd::inside(*r, x, y))) {
-                match i {
-                    0 => ui.invoke_prev(),
-                    1 => ui.invoke_play_pause(),
-                    2 => ui.invoke_next(),
-                    _ => ui.invoke_toggle_like(),
-                }
-                return;
-            }
             if hits.time.is_some_and(|r| sd::inside(r, x, y)) {
                 ST.with(|s| {
                     let mut s = s.borrow_mut();
@@ -482,16 +473,17 @@ pub(super) fn decode_pixmap(bytes: &[u8], max: u32) -> Option<Pixmap> {
 }
 
 /// What the Winamp's clock window shows now.
-fn amp_clock() -> ad::Clock {
+fn amp_clock(big: bool) -> ad::Clock {
     use chrono::Timelike;
     let e = engine();
     let now = chrono::Local::now();
-    let plain = e.clock_scene.get() == crate::core::season::AMP;
+    // The Playing page always has the green digits; full screen can have other pictures and faces.
+    let plain = !big || e.clock_scene.get() == crate::core::season::AMP;
     let day24 = e.prefs.use_24h();
     ad::Clock {
-        big: true,
+        big,
         plain,
-        drawn: plain && e.clock_face.get() == "AMP",
+        drawn: plain && (!big || e.clock_face.get() == "AMP"),
         hour: if day24 { now.hour() } else { now.hour12().1 },
         min: now.minute(),
         sec: now.second(),
@@ -516,11 +508,12 @@ fn tick(weak: &Weak<AppWindow>) {
     }
     let n = player().now.get();
     let e = engine();
-    let clock = if k == "WINAMP" && big { amp_clock() } else { ad::Clock::default() };
+    let clock = if k == "WINAMP" { amp_clock(big) } else { ad::Clock::default() };
     ST.with(|s| {
         let mut s = s.borrow_mut();
         if s.big != big {
             s.big = big;
+            ui.global::<SkinState>().set_presets_open(false);
             s.hits = Hits::default();
             s.base = None;
             s.key.clear();

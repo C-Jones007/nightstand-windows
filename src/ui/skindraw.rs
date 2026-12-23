@@ -75,8 +75,6 @@ pub struct Hits {
     pub time: Option<(f32, f32, f32, f32)>,
     pub vis: Option<(f32, f32, f32, f32)>,
     pub bar: Option<(f32, f32, f32, f32)>,
-    /// Winamp's own buttons on the full-screen clock: previous, play / pause, next, like.
-    pub keys: Option<[(f32, f32, f32, f32); 4]>,
 }
 
 /// Where an amp skin drew its equalizer: its buttons (x, y, w, h) and the sliders.

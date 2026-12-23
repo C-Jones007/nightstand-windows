@@ -8,9 +8,9 @@ All changes to Nightstand Player for Windows, newest first. Downloads are on the
 - New: the side bar (Moods, Playing, Search, Playlists, Clock, Settings) takes the look of the chosen skin too.
 - New: the whole player bar at the bottom (background, text, buttons, seek and volume bars) takes the look of the chosen skin; the skin no longer has a second set of buttons.
 - New: the Retro Amp skin shows the player and an equalizer side by side, with the song list under both. Drag the sliders, click the preset name for the next preset, ON to switch it on or off, FLAT to reset.
-- New: a second amp skin, "Winamp - Beta": a late-1990s player in sharp pixels, with matching side bar, bottom bar and Settings. Its PRESETS button opens a list of all presets, and there is a preamp slider.
+- New: a second amp skin, "Winamp - Beta": a late-1990s player in sharp pixels, with the clock, equalizer, player and song list in four equal windows, and matching side bar, bottom bar and Settings. Its PRESETS button opens a list of all presets, and there is a preamp slider.
 - New: in Winamp - Beta, click the time to see the time left, or the bars to change the picture of the sound. Drag the song list's scroll bar to move through it. Click VOL to mute.
-- New: Winamp - Beta's full-screen clock has the player, the equalizer and the song list under it. THEMES picks another clock or background picture; your old clock comes back when you leave the skin.
+- New: Winamp - Beta's full-screen clock has the bars of the music under it. THEMES picks another clock or background picture; your old clock comes back when you leave the skin.
 - New: a "Winamp" clock face with green digits and a "Winamp" clock background, for every skin.
 - New: the skins' song lists scroll with the mouse wheel, and a click on a song plays it.
 - New: saved songs are kept as MP3, which every music player can play; older saved songs are turned into MP3 in the background.
