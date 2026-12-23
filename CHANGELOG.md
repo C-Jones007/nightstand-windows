@@ -3,12 +3,12 @@
 All changes to Nightstand Player for Windows, newest first. Downloads are on the
 [releases page](https://github.com/C-Jones007/nightstand-windows/releases).
 
-## 2026-12-22 19:00 (player buttons, lists, MP3, for the next release)
+## 2026-12-23 19:00 (1.3.7)
 
 - New: the side bar (Moods, Playing, Search, Playlists, Clock, Settings) takes the look of the chosen skin too.
 - New: the whole player bar at the bottom (background, text, buttons, seek and volume bars) takes the look of the chosen skin; the skin no longer has a second set of buttons.
 - New: the Retro Amp skin shows the player and an equalizer side by side, with the song list under both. Drag the sliders, click the preset name for the next preset, ON to switch it on or off, FLAT to reset.
-- New: a second amp skin, "Winamp - Beta": a late-1990s player in sharp pixels, with the clock, equalizer, player and song list in four equal windows, and matching side bar, bottom bar and Settings. Its PRESETS button opens a list of all presets, and there is a preamp slider.
+- New: a second amp skin, "Winamp - Beta": a late-1990s player in sharp pixels, with the clock, equalizer, player and song list in four equal windows, and matching side bar, bottom bar, Moods, Search, Playlists and Settings. Its PRESETS button opens a list of all presets, and there is a preamp slider.
 - New: in Winamp - Beta, click the time to see the time left, or the bars to change the picture of the sound. Drag the song list's scroll bar to move through it. Click VOL to mute.
 - New: Winamp - Beta's full-screen clock has the bars of the music under it. THEMES picks another clock or background picture; your old clock comes back when you leave the skin.
 - New: a "Winamp" clock face with green digits and a "Winamp" clock background, for every skin.
@@ -20,7 +20,7 @@ All changes to Nightstand Player for Windows, newest first. Downloads are on the
 - Fixed: a song that is already downloaded now plays from the computer even when it was found another way (for example in Search), using less data.
 - Fixed: a single click on a song in the Up next list now plays it.
 
-## 2026-12-15 13:59 (crackle fix, for the next beta)
+## 2026-12-15 13:59 (1.3.5 beta)
 
 - Fixed: music no longer crackles or pops while playing.
 - Improved: most songs now play directly, in the same top quality.

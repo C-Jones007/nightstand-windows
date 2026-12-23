@@ -1,7 +1,8 @@
 // Search: your saved songs and playlists at once, then YouTube Music's results. Artists and
 // albums open as their own page (with a back button).
 
-import { Theme, Icons, Icon, RoundButton } from "theme.slint";
+import { Icons, Icon, RoundButton } from "theme.slint";
+import { AmpPart, Ui } from "skins.slint";
 
 export struct SearchRow {
     // "header", "note", "row"
@@ -58,6 +59,37 @@ component AboutText inherits VerticalLayout {
     }
 }
 
+// Back and play: round, or the Winamp's grey and gold buttons.
+component PageButton inherits Rectangle {
+    in property <string> icon;
+    in property <length> size;
+    in property <bool> filled;
+    callback clicked();
+    width: Ui.amp ? size * 1.3 : size;
+    height: Ui.amp ? size * 0.9 : size;
+    if !Ui.amp: RoundButton {
+        icon: root.icon;
+        size: root.size;
+        filled: root.filled;
+        clicked => { root.clicked(); }
+    }
+    if Ui.amp: AmpPart {
+        width: root.width;
+        height: root.height;
+        part: filled ? "gold-btn" : "btn";
+        down: ta.pressed;
+        Icon {
+            text: root.icon;
+            color: ta.pressed && !filled ? Ui.accent : #1A1A24;
+            font-size: 16px;
+        }
+        ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+        }
+    }
+}
+
 export component SearchPage inherits Rectangle {
     in property <[SearchRow]> rows;
     in property <bool> busy;
@@ -87,45 +119,58 @@ export component SearchPage inherits Rectangle {
     // Opening the page puts the cursor in the search box (Ctrl+F, the search button).
     init => { input.focus(); }
 
+    // The Winamp's look: a window called SEARCH, with the songs on its black display.
+    background: Ui.amp ? #2D2D42 : transparent;
+    if Ui.amp: AmpPart {
+        width: root.width;
+        height: root.height;
+        part: "win:SEARCH";
+    }
     VerticalLayout {
-        padding: 24px;
+        padding: Ui.amp ? 14px : 24px;
+        padding-top: Ui.amp ? 38px : 24px;
         spacing: 14px;
         HorizontalLayout {
             spacing: 10px;
-            if can-go-back: RoundButton {
+            if can-go-back: PageButton {
                 icon: Icons.back;
                 size: 40px;
                 clicked => { back(); }
             }
             Rectangle {
                 height: 42px;
-                border-radius: 21px;
-                background: Theme.surface;
-                border-width: input.has-focus ? 1px : 0px;
-                border-color: Theme.accent;
+                border-radius: Ui.r * 21px;
+                background: Ui.surface;
+                border-width: input.has-focus && !Ui.amp ? 1px : 0px;
+                border-color: Ui.accent;
+                if Ui.amp: AmpPart {
+                    width: parent.width;
+                    height: parent.height;
+                    part: "well";
+                }
                 HorizontalLayout {
                     padding-left: 16px;
                     padding-right: 16px;
                     spacing: 10px;
                     Icon {
                         text: Icons.search;
-                        color: Theme.muted;
+                        color: Ui.muted;
                         font-size: 15px;
                     }
                     Rectangle {
                         horizontal-stretch: 1;
                         input := TextInput {
                             text <=> query;
-                            color: Theme.text;
+                            color: Ui.amp ? Ui.accent : Ui.text;
                             font-size: 15px;
                             vertical-alignment: center;
                             single-line: true;
-                            selection-background-color: Theme.accent.with-alpha(0.4);
+                            selection-background-color: Ui.accent.with-alpha(0.4);
                             edited => { typed(self.text); }
                         }
                         Text {
                             text: "Search songs, artists, albums or your playlists";
-                            color: Theme.muted;
+                            color: Ui.muted;
                             font-size: 15px;
                             vertical-alignment: center;
                             x: 0;
@@ -134,14 +179,24 @@ export component SearchPage inherits Rectangle {
                     }
                     if busy: Text {
                         text: "…";
-                        color: Theme.muted;
+                        color: Ui.muted;
                         vertical-alignment: center;
                     }
                 }
             }
         }
-        flick := Flickable {
-            vertical-stretch: 1;
+        Rectangle {
+          vertical-stretch: 1;
+          if Ui.amp: AmpPart {
+            width: parent.width;
+            height: parent.height;
+            part: "well";
+          }
+          flick := Flickable {
+            x: Ui.amp ? 6px : 0px;
+            y: Ui.amp ? 4px : 0px;
+            width: parent.width - self.x * 2;
+            height: parent.height - self.y * 2;
             content-height: col.preferred-height;
             col := VerticalLayout {
                 spacing: 2px;
@@ -152,9 +207,9 @@ export component SearchPage inherits Rectangle {
                   padding-bottom: 14px;
                   Rectangle {
                     height: max(min(320px, max(220px, root.width * 0.24)), inner.preferred-height);
-                    border-radius: 16px;
+                    border-radius: Ui.r * 16px;
                     clip: true;
-                    background: Theme.surface;
+                    background: Ui.surface;
                     Image {
                         source: page-banner;
                         width: parent.width;
@@ -191,7 +246,7 @@ export component SearchPage inherits Rectangle {
                             HorizontalLayout {
                                 alignment: start;
                                 padding-top: 8px;
-                                RoundButton {
+                                PageButton {
                                     icon: Icons.play;
                                     filled: true;
                                     size: 46px;
@@ -234,9 +289,9 @@ export component SearchPage inherits Rectangle {
                     Rectangle {
                         width: 120px;
                         height: 120px;
-                        border-radius: page-round ? 60px : 12px;
+                        border-radius: page-round ? 60px : Ui.r * 12px;
                         clip: true;
-                        background: Theme.surface;
+                        background: Ui.surface;
                         Image {
                             source: page-art;
                             width: parent.width;
@@ -250,20 +305,20 @@ export component SearchPage inherits Rectangle {
                         horizontal-stretch: 1;
                         Text {
                             text: page-title;
-                            color: Theme.text;
+                            color: Ui.text;
                             font-size: 26px;
                             font-weight: 600;
                             overflow: elide;
                         }
                         Text {
                             text: page-audience != "" ? page-audience : page-info;
-                            color: Theme.muted;
+                            color: Ui.muted;
                             font-size: 14px;
                             overflow: elide;
                         }
                         HorizontalLayout {
                             alignment: start;
-                            RoundButton {
+                            PageButton {
                                 icon: Icons.play;
                                 filled: true;
                                 size: 44px;
@@ -277,22 +332,22 @@ export component SearchPage inherits Rectangle {
                         spacing: 6px;
                         Text {
                             text: "About";
-                            color: Theme.text;
+                            color: Ui.text;
                             font-size: 15px;
                             font-weight: 700;
                         }
                         AboutText {
                             text: page-about;
-                            color: Theme.muted;
-                            link: Theme.text;
+                            color: Ui.muted;
+                            link: Ui.text;
                             open <=> root.about-open;
                         }
                     }
                 }
                 for r[i] in rows: Rectangle {
                     height: r.kind == "header" ? 40px : r.kind == "note" ? 40px : r.big ? 78px : r.art.width == 0 && r.lead != "" ? 46px : 60px;
-                    border-radius: 8px;
-                    background: ta.has-hover && r.kind == "row" ? Theme.surface : transparent;
+                    border-radius: Ui.r * 8px;
+                    background: ta.has-hover && r.kind == "row" ? (Ui.amp ? #0000C6 : Ui.surface) : transparent;
                     HorizontalLayout {
                         padding-left: 8px;
                         padding-right: 8px;
@@ -300,7 +355,7 @@ export component SearchPage inherits Rectangle {
                         if r.kind == "row" && r.lead != "": Text {
                             text: r.lead;
                             width: 28px;
-                            color: Theme.muted;
+                            color: Ui.muted;
                             font-size: 13px;
                             horizontal-alignment: right;
                             vertical-alignment: center;
@@ -310,12 +365,12 @@ export component SearchPage inherits Rectangle {
                             Rectangle {
                                 width: r.big ? 64px : 48px;
                                 height: r.big ? 64px : 48px;
-                                border-radius: r.round ? self.width / 2 : 6px;
+                                border-radius: r.round ? self.width / 2 : Ui.r * 6px;
                                 clip: true;
-                                background: Theme.surface;
+                                background: Ui.surface;
                                 Icon {
                                     text: Icons.music;
-                                    color: Theme.muted;
+                                    color: Ui.muted;
                                     font-size: 16px;
                                     visible: r.art.width == 0;
                                 }
@@ -333,14 +388,14 @@ export component SearchPage inherits Rectangle {
                             padding-bottom: r.kind == "header" ? 4px : 0px;
                             Text {
                                 text: r.title;
-                                color: r.kind == "note" ? Theme.muted : Theme.text;
+                                color: r.kind == "note" ? Ui.muted : !Ui.amp ? Ui.text : r.kind == "header" ? #D8C57A : ta.has-hover ? #FFFFFF : Ui.accent;
                                 font-size: r.kind == "header" ? 17px : r.big ? 17px : 14px;
                                 font-weight: r.kind == "header" ? 600 : 400;
                                 overflow: elide;
                             }
                             if r.info != "" && !(wide && r.col2 != ""): Text {
                                 text: r.info;
-                                color: Theme.muted;
+                                color: Ui.muted;
                                 font-size: 12.5px;
                                 overflow: elide;
                             }
@@ -349,7 +404,7 @@ export component SearchPage inherits Rectangle {
                         if wide && r.kind == "row" && r.col2 != "": Text {
                             width: (root.width - 64px) * 0.21;
                             text: r.col2;
-                            color: Theme.muted;
+                            color: Ui.muted;
                             font-size: 13.5px;
                             vertical-alignment: center;
                             overflow: elide;
@@ -357,7 +412,7 @@ export component SearchPage inherits Rectangle {
                         if wide && r.kind == "row" && r.col2 != "": Text {
                             width: (root.width - 64px) * 0.21;
                             text: r.col3;
-                            color: Theme.muted;
+                            color: Ui.muted;
                             font-size: 13.5px;
                             vertical-alignment: center;
                             overflow: elide;
@@ -365,7 +420,7 @@ export component SearchPage inherits Rectangle {
                         if wide && r.kind == "row" && r.col2 != "": Text {
                             width: (root.width - 64px) * 0.15;
                             text: r.col4;
-                            color: Theme.muted;
+                            color: Ui.muted;
                             font-size: 13px;
                             horizontal-alignment: right;
                             vertical-alignment: center;
@@ -379,6 +434,7 @@ export component SearchPage inherits Rectangle {
                     }
                 }
             }
+          }
         }
     }
 }

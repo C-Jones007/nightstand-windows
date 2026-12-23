@@ -1,7 +1,8 @@
 // The Moods page: the auto groups (moods) as tiles, each with its own picture, wildest first.
 // Opens first when the app starts; a click plays that group.
 
-import { Theme, Icons, Icon } from "theme.slint";
+import { Icons, Icon } from "theme.slint";
+import { AmpPart, Ui } from "skins.slint";
 
 export struct GroupTile {
     name: string,
@@ -44,45 +45,65 @@ global MoodArt {
 component Tile inherits Rectangle {
     in property <GroupTile> t;
     callback clicked();
-    border-radius: 14px;
+    // The Winamp's look: each mood is a small window with its name on top, the picture in its display.
+    property <length> top: Ui.amp ? 30px : 0px;
+    property <length> side: Ui.amp ? 10px : 0px;
+    border-radius: Ui.r * 14px;
     clip: true;
-    background: Theme.surface;
-    border-width: t.playing ? 3px : 0px;
-    border-color: Theme.accent;
+    background: Ui.surface;
+    border-width: t.playing && !Ui.amp ? 3px : 0px;
+    border-color: Ui.accent;
     drop-shadow-blur: ta.has-hover ? 16px : 6px;
     drop-shadow-color: #00000060;
+    if Ui.amp: AmpPart {
+        width: root.width;
+        height: root.height;
+        part: "win:" + t.name.to-uppercase();
+    }
     Image {
-        width: parent.width;
-        height: parent.height;
+        x: side;
+        y: top;
+        width: parent.width - side * 2;
+        height: parent.height - top - side;
         source: MoodArt.picture(t.name);
         image-fit: cover;
     }
+    if Ui.amp: Rectangle {
+        x: side;
+        y: top;
+        width: parent.width - side * 2;
+        height: parent.height - top - side;
+        border-width: 2px;
+        border-color: t.playing || ta.has-hover ? Ui.accent : #101018;
+    }
     // A dark fade at the bottom for the name.
     Rectangle {
-        y: parent.height * 0.45;
-        height: parent.height * 0.55;
+        x: side + (Ui.amp ? 2px : 0px);
+        width: parent.width - self.x * 2;
+        y: parent.height * (Ui.amp ? 0.65 : 0.45);
+        height: parent.height - self.y - side - (Ui.amp ? 2px : 0px);
         background: @linear-gradient(180deg, #00000000 0%, #000000d0 75%);
     }
     // Severity number, top left.
     Rectangle {
-        x: 10px;
-        y: 10px;
+        x: side + (Ui.amp ? 2px : 10px);
+        y: top + (Ui.amp ? 2px : 10px);
         width: 30px;
-        height: 30px;
-        border-radius: 15px;
-        background: Theme.accent;
+        height: Ui.amp ? 24px : 30px;
+        border-radius: Ui.r * 15px;
+        background: Ui.amp ? #000000 : Ui.accent;
         Text {
             text: t.level;
-            color: white;
+            color: Ui.amp ? Ui.accent : white;
             font-size: 14px;
             font-weight: 700;
         }
     }
     VerticalLayout {
-        padding: 14px;
+        padding: Ui.amp ? 20px : 14px;
         alignment: end;
         spacing: 2px;
-        Text {
+        if !Ui.amp: Text {
             text: t.name;
             color: white;
             font-size: 21px;
@@ -91,17 +112,23 @@ component Tile inherits Rectangle {
         }
         Text {
             text: t.info;
-            color: #ffffffc0;
+            color: Ui.amp ? Ui.accent : #ffffffc0;
             font-size: 12px;
             overflow: elide;
         }
     }
     // Hover: a play button in the middle.
-    Rectangle {
+    if Ui.amp && ta.has-hover: AmpPart {
+        width: 60px;
+        height: 36px;
+        part: t.playing ? "key:pause" : "key:play";
+        down: ta.pressed;
+    }
+    if !Ui.amp: Rectangle {
         width: 54px;
         height: 54px;
         border-radius: 27px;
-        background: Theme.accent;
+        background: Ui.accent;
         opacity: ta.has-hover ? 1 : 0;
         animate opacity { duration: 120ms; }
         Icon {
@@ -124,28 +151,41 @@ export component GroupsPage inherits Rectangle {
     property <int> cols: max(1, floor((self.width - 48px) / 230px));
     property <length> gap: 18px;
     property <length> size: (self.width - 56px - (cols - 1) * gap) / cols;
+    // The Winamp's look: a window called MOODS around the page.
+    property <length> left: Ui.amp ? 20px : 28px;
+    property <length> top: Ui.amp ? 46px : 104px;
+    background: Ui.amp ? #2D2D42 : transparent;
+    if Ui.amp: AmpPart {
+        width: root.width;
+        height: root.height;
+        part: "win:MOODS";
+    }
     Flickable {
-        viewport-height: 110px + ceil(tiles.length / cols) * (size + gap);
-        Text {
+        x: Ui.amp ? 8px : 0px;
+        y: Ui.amp ? 30px : 0px;
+        width: root.width - self.x * 2;
+        height: root.height - self.y - (Ui.amp ? 6px : 0px);
+        viewport-height: top + 6px + ceil(tiles.length / cols) * (size + gap);
+        if !Ui.amp: Text {
             x: 28px;
             y: 24px;
             text: "Moods";
-            color: Theme.text;
+            color: Ui.text;
             font-size: 26px;
             font-weight: 700;
         }
         Text {
-            x: 28px;
-            y: 62px;
-            width: parent.width - 56px;
+            x: left;
+            y: Ui.amp ? 12px : 62px;
+            width: parent.width - left * 2;
             text: note != "" ? note : "Wildest first, calmest last. Pick one to play it; then the music carries on, calmer and calmer.";
-            color: Theme.muted;
+            color: Ui.muted;
             font-size: 13px;
             wrap: word-wrap;
         }
         for t[i] in tiles: Tile {
-            x: 28px + mod(i, cols) * (size + gap);
-            y: 104px + floor(i / cols) * (size + gap);
+            x: left + mod(i, cols) * (size + gap);
+            y: top + floor(i / cols) * (size + gap);
             width: size;
             height: size;
             t: t;
