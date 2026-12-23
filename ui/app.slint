@@ -35,14 +35,14 @@ component NavItem inherits Rectangle {
     callback clicked();
     height: 58px;
     width: 72px;
-    border-radius: 8px;
-    background: ta.has-hover ? Theme.surface : transparent;
+    border-radius: SkinState.kind == "AMP" ? 0px : 8px;
+    background: on && SkinState.kind != "" ? SkinState.nav-on : ta.has-hover ? SkinState.nav-hover : transparent;
     Rectangle {
         x: 2px;
         width: 3px;
         height: 18px;
         border-radius: 2px;
-        background: Theme.accent;
+        background: SkinState.bar-fill;
         visible: on;
     }
     VerticalLayout {
@@ -51,12 +51,12 @@ component NavItem inherits Rectangle {
         Icon {
             text: icon;
             font-size: 19px;
-            color: on ? Theme.accent : Theme.text;
+            color: on ? SkinState.bar-fill : SkinState.kind == "AMP" ? SkinState.bar-muted : SkinState.bar-text;
         }
         Text {
             text: label;
             font-size: 10.5px;
-            color: on ? Theme.text : Theme.muted;
+            color: on ? SkinState.bar-text : SkinState.bar-muted;
             horizontal-alignment: center;
         }
     }
@@ -310,11 +310,11 @@ export component AppWindow inherits Window {
             // ---- Navigation rail ----
             Rectangle {
                 width: 84px;
-                background: Theme.rail;
+                background: SkinState.rail-bg;
                 Rectangle {
                     x: parent.width - 1px;
                     width: 1px;
-                    background: Theme.muted.with-alpha(0.15);
+                    background: SkinState.bar-edge;
                 }
                 VerticalLayout {
                     padding: 6px;

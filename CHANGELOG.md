@@ -5,6 +5,7 @@ All changes to Nightstand Player for Windows, newest first. Downloads are on the
 
 ## 2026-12-22 19:00 (player buttons, lists, MP3, for the next release)
 
+- New: the side bar (Moods, Playing, Search, Playlists, Clock, Settings) takes the look of the chosen skin too.
 - New: the whole player bar at the bottom (background, text, buttons, seek and volume bars) takes the look of the chosen skin; the skin no longer has a second set of buttons.
 - New: the Retro Amp skin shows the player and an equalizer side by side, with the song list under both. Drag the sliders, click the preset name for the next preset, ON to switch it on or off, FLAT to reset.
 - New: the skins' song lists scroll with the mouse wheel, and a click on a song plays it.

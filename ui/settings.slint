@@ -1138,7 +1138,7 @@ export component SettingsPage inherits Rectangle {
 
                 // ---- Colours
                 s-colours := SectionTitle { text: "COLOURS"; }
-                Info { text: "The colours for the whole app: Settings, search, the clock area and the icon. A skin keeps its own colours on the song side."; }
+                Info { text: "The colours for the whole app: Settings, search, the clock area and the icon. A skin keeps its own colours on the song side, the side bar and the player bar."; }
                 HorizontalLayout {
                     spacing: 14px;
                     alignment: start;
@@ -1167,7 +1167,7 @@ export component SettingsPage inherits Rectangle {
 
                 // ---- Skins
                 s-skins := SectionTitle { text: "SKINS"; }
-                Info { text: "A skin changes how the song side of the player looks, with its own colours."; }
+                Info { text: "A skin changes how the song side, the side bar and the player bar look, with its own colours."; }
                 skin-fold := Fold {
                     title: "Skin: " + SettingsState.skin-label;
                     summary: "Click to choose a skin";
