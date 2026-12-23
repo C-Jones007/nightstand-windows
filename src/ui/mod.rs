@@ -4,6 +4,7 @@ pub mod look;
 mod search;
 pub mod settings;
 mod clock;
+mod ampdraw;
 mod clockdraw;
 mod skins;
 mod party;

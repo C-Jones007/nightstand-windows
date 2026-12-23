@@ -31,12 +31,114 @@ export global SkinState {
     out property <color> bar-fill: kind == "" ? Theme.accent : kind == "AMP" ? #2BE36B : kind == "WHEEL" ? #2A6ED0 : accent;
     out property <color> bar-track: kind == "" ? Theme.muted.with-alpha(0.3) : kind == "AMP" ? #0A0A12 : kind == "WHEEL" ? #8D96A1 : text.with-alpha(0.22);
     out property <color> bar-knob: kind == "" ? Theme.text : kind == "AMP" ? #F0E09A : kind == "WHEEL" ? #2A6ED0 : text;
+    // The side bar is wider in the Retro Amp's look (room for its pixel words).
+    out property <length> rail-w: kind == "AMP" ? 124px : 84px;
+    // Retro Amp: one of its drawn parts (a button, a frame, a slider) at this size.
+    // name, width, height, screen scale, value (sliders), on, pressed
+    in property <float> scale: 1;
+    pure callback amp-part(string, length, length, float, float, bool, bool) -> image;
+    // The equalizer's list of presets, opened by its PRESETS button (top right corner of the list).
+    in-out property <bool> presets-open;
+    in property <[string]> presets;
+    in property <int> preset-at;
+    in property <length> presets-x;
+    in property <length> presets-y;
+    callback pick-preset(int);
     callback resized(length, length);
     // kind: 0 down, 1 move (while held), 2 up
     callback pointer(int, length, length);
     // The mouse wheel: steps, and where the mouse is (to scroll a song list under it).
     callback wheel(float, length, length);
     callback stop();
+}
+
+// A part of the Retro Amp drawn in Rust (src/ui/ampdraw.rs), filling its box.
+export component AmpPart inherits Rectangle {
+    in property <string> part;
+    in property <float> value;
+    in property <bool> on;
+    in property <bool> down;
+    Image {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        image-fit: fill;
+        source: SkinState.amp-part(root.part, root.width, root.height, SkinState.scale, root.value, root.on, root.down);
+    }
+}
+
+// The Retro Amp's seek bar and volume slider. value is 0..1.
+export component AmpBar inherits Rectangle {
+    in property <string> part;
+    in property <length> knob;
+    in-out property <float> value;
+    in property <float> shown: value;
+    callback moved(float);
+    callback released(float);
+    property <bool> dragging: false;
+    pure function at(x: length) -> float { return max(0, min(1, (x - knob / 2) / (root.width - knob))); }
+    AmpPart {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        part: root.part;
+        value: dragging ? root.value : root.shown;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                dragging = true;
+                value = at(self.mouse-x);
+                root.moved(value);
+            } else if (e.kind == PointerEventKind.up && dragging) {
+                dragging = false;
+                root.released(value);
+            }
+        }
+        moved => {
+            if (dragging) {
+                value = at(self.mouse-x);
+                root.moved(value);
+            }
+        }
+        scroll-event(e) => {
+            value = max(0, min(1, shown + (e.delta-y > 0 ? 0.05 : -0.05)));
+            root.released(value);
+            accept
+        }
+    }
+}
+
+// The equalizer's presets, under its PRESETS button.
+component PresetList inherits Rectangle {
+    width: 156px;
+    height: SkinState.presets.length * 22px + 8px;
+    background: #000000;
+    border-width: 2px;
+    border-color: #77799A;
+    drop-shadow-blur: 12px;
+    drop-shadow-color: #000A;
+    TouchArea { }
+    for p[i] in SkinState.presets: Rectangle {
+        x: 4px;
+        y: 4px + i * 22px;
+        width: parent.width - 8px;
+        height: 22px;
+        background: i == SkinState.preset-at ? #0000C6 : pta.has-hover ? #2C2C44 : transparent;
+        AmpPart {
+            x: 8px;
+            width: parent.width - 8px;
+            height: parent.height;
+            part: "left:" + p;
+        }
+        pta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { SkinState.pick-preset(i); }
+        }
+    }
 }
 
 // The drawn picture; passes clicks, drags and the mouse wheel to Rust.
@@ -77,14 +179,14 @@ component SkinCanvas inherits Rectangle {
 // The skin's picture. Its buttons are on the bottom player bar (PlayerButton, in the skin's style).
 export component SkinView inherits Rectangle {
     clip: true;
-    if SkinState.kind == "AMP": Rectangle {
-        x: 14px;
-        y: 14px;
-        width: parent.width - 28px;
-        height: parent.height - 28px;
-        SkinCanvas { }
+    if SkinState.kind != "": SkinCanvas { }
+    if SkinState.presets-open: TouchArea {
+        clicked => { SkinState.presets-open = false; }
     }
-    if SkinState.kind != "AMP" && SkinState.kind != "": SkinCanvas { }
+    if SkinState.presets-open: PresetList {
+        x: max(0px, SkinState.presets-x - self.width);
+        y: min(SkinState.presets-y, root.height - self.height);
+    }
 }
 
 // A button on the bottom player bar, drawn in the chosen skin's style (the skins have no
@@ -96,27 +198,31 @@ export component PlayerButton inherits Rectangle {
     in property <bool> filled: false;
     in property <bool> lit: false;
     in property <color> fg: Theme.text;
+    // Its Retro Amp look: a part name (see ampdraw.rs) and width.
+    in property <string> amp;
+    in property <length> amp-w: 40px;
     callback clicked();
     property <string> k: SkinState.kind;
-    width: k == "AMP" ? size * 1.25 : size;
-    height: k == "AMP" ? size * 0.85 : size;
+    width: k == "AMP" ? amp-w : size;
+    height: k == "AMP" ? 34px : size;
     border-radius: k == "AMP" ? 0 : size / 2;
-    background: k == "AMP" ? (ta.pressed ? #8E8EA2 : @linear-gradient(180deg, #D6D6E2 0%, #9696AA 100%))
+    background: k == "AMP" ? transparent
         : k == "WHEEL" ? (filled ? (ta.has-hover ? #3a3a40 : #26262A) : (ta.has-hover ? @linear-gradient(180deg, #FFFFFF 0%, #D0D6DD 100%) : @linear-gradient(180deg, #F5F8FB 0%, #BFC7D0 100%)))
         : k == "" ? (filled ? (ta.has-hover ? Theme.accent.brighter(10%) : Theme.accent) : (ta.has-hover ? Theme.surface : transparent))
         : (filled ? (ta.has-hover ? SkinState.accent.brighter(10%) : SkinState.accent) : (ta.has-hover ? SkinState.surface.brighter(20%) : SkinState.surface.with-alpha(0.6)));
     border-width: k == "" || k == "AMP" ? 0 : 1px;
     border-color: k == "WHEEL" ? #4C4C53 : SkinState.text.with-alpha(0.18);
-    // Retro Amp: light top-left edge and dark bottom-right edge (swapped while pressed).
-    if k == "AMP": Rectangle { x: 0; y: 0; width: parent.width; height: 1.5px; background: ta.pressed ? #000A : #FFF8; }
-    if k == "AMP": Rectangle { x: 0; y: 0; width: 1.5px; height: parent.height; background: ta.pressed ? #000A : #FFF8; }
-    if k == "AMP": Rectangle { x: 0; y: parent.height - 1.5px; width: parent.width; height: 1.5px; background: ta.pressed ? #FFF8 : #000A; }
-    if k == "AMP": Rectangle { x: parent.width - 1.5px; y: 0; width: 1.5px; height: parent.height; background: ta.pressed ? #FFF8 : #000A; }
-    Icon {
+    if k == "AMP": AmpPart {
+        width: root.width;
+        height: root.height;
+        part: root.amp;
+        on: root.lit;
+        down: ta.pressed;
+    }
+    if k != "AMP": Icon {
         text: icon;
-        font-size: k == "AMP" ? root.height * 0.5 : size * 0.42;
-        color: k == "AMP" ? (lit ? #0E8A3A : #1A1A24)
-            : k == "WHEEL" ? (filled ? #E6E6EA : (lit ? #2F74D0 : #1F2A36))
+        font-size: size * 0.42;
+        color: k == "WHEEL" ? (filled ? #E6E6EA : (lit ? #2F74D0 : #1F2A36))
             : k == "" ? (filled ? Theme.on-accent : fg)
             : (filled ? SkinState.on-accent : (lit ? SkinState.accent : SkinState.text));
     }

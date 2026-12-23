@@ -4,7 +4,7 @@
 import { Theme, Icons, Icon, RoundButton, FlatButton, Bar } from "theme.slint";
 import { SearchPage, SearchRow } from "search.slint";
 import { ClockStrip, BigClock, ClockMenu, ClockState, FaceChip, InkDot, SceneRow } from "clock.slint";
-import { SkinState, SkinView, PlayerButton } from "skins.slint";
+import { SkinState, SkinView, PlayerButton, AmpPart, AmpBar } from "skins.slint";
 import { PartyState, PartyChooser, PartyView } from "party.slint";
 import { UpdateState, UpdateCard } from "update.slint";
 import { GroupsPage, GroupTile } from "groups.slint";
@@ -33,25 +33,33 @@ component NavItem inherits Rectangle {
     in property <string> label;
     in property <bool> on;
     callback clicked();
-    height: 58px;
-    width: 72px;
-    border-radius: SkinState.kind == "AMP" ? 0px : 8px;
-    background: on && SkinState.kind != "" ? SkinState.nav-on : ta.has-hover ? SkinState.nav-hover : transparent;
+    property <bool> amp: SkinState.kind == "AMP";
+    height: amp ? 36px : 58px;
+    width: amp ? 112px : 72px;
+    border-radius: 8px;
+    background: amp ? transparent : on && SkinState.kind != "" ? SkinState.nav-on : ta.has-hover ? SkinState.nav-hover : transparent;
     Rectangle {
         x: 2px;
         width: 3px;
         height: 18px;
         border-radius: 2px;
         background: SkinState.bar-fill;
-        visible: on;
+        visible: on && !amp;
     }
-    VerticalLayout {
+    if amp: AmpPart {
+        width: root.width;
+        height: root.height;
+        part: "nav:" + root.label;
+        on: root.on;
+        down: ta.pressed;
+    }
+    if !amp: VerticalLayout {
         alignment: center;
         spacing: 3px;
         Icon {
             text: icon;
             font-size: 19px;
-            color: on ? SkinState.bar-fill : SkinState.kind == "AMP" ? SkinState.bar-muted : SkinState.bar-text;
+            color: on ? SkinState.bar-fill : SkinState.bar-text;
         }
         Text {
             text: label;
@@ -309,15 +317,22 @@ export component AppWindow inherits Window {
             vertical-stretch: 1;
             // ---- Navigation rail ----
             Rectangle {
-                width: 84px;
+                width: SkinState.rail-w;
                 background: SkinState.rail-bg;
+                if SkinState.kind == "AMP": AmpPart {
+                    width: parent.width;
+                    height: parent.height;
+                    part: "rail";
+                }
                 Rectangle {
                     x: parent.width - 1px;
                     width: 1px;
                     background: SkinState.bar-edge;
+                    visible: SkinState.kind != "AMP";
                 }
                 VerticalLayout {
                     padding: 6px;
+                    padding-top: SkinState.kind == "AMP" ? 36px : 6px;
                     spacing: 4px;
                     alignment: start;
                     NavItem {
@@ -354,8 +369,14 @@ export component AppWindow inherits Window {
                         on: big-on;
                         clicked => { big-clock(false); }
                     }
+                    if SkinState.kind == "AMP": NavItem {
+                        icon: Icons.settings;
+                        label: "Settings";
+                        on: page == 2;
+                        clicked => { show-page(2); }
+                    }
                 }
-                VerticalLayout {
+                if SkinState.kind != "AMP": VerticalLayout {
                     padding: 6px;
                     alignment: end;
                     NavItem {
@@ -371,7 +392,7 @@ export component AppWindow inherits Window {
                 horizontal-stretch: 1;
                 if page == 0: HorizontalLayout {
                     ClockStrip {
-                        width: min(420px, (root.width - 84px) * 0.34);
+                        width: min(420px, (root.width - SkinState.rail-w) * 0.34);
                         full-screen => { big-clock(true); }
                         open-menu => { clock-menu(); }
                     }
@@ -390,7 +411,7 @@ export component AppWindow inherits Window {
                             alignment: center;
                             Cover {
                                 art: root.art;
-                                size: max(90px, min(300px, min((root.width - 84px - min(420px, (root.width - 84px) * 0.34)) * 0.5 - 60px, root.height - 330px)));
+                                size: max(90px, min(300px, min((root.width - SkinState.rail-w - min(420px, (root.width - SkinState.rail-w) * 0.34)) * 0.5 - 60px, root.height - 330px)));
                             }
                         }
                         if from-label != "": HorizontalLayout {
@@ -440,7 +461,7 @@ export component AppWindow inherits Window {
                     }
                     // Up next
                     Rectangle {
-                        width: max(240px, min(380px, (root.width - 84px - min(420px, (root.width - 84px) * 0.34) - 56px) * 0.42));
+                        width: max(240px, min(380px, (root.width - SkinState.rail-w - min(420px, (root.width - SkinState.rail-w) * 0.34) - 56px) * 0.42));
                         background: Theme.rail;
                         border-radius: 12px;
                         VerticalLayout {
@@ -550,7 +571,24 @@ export component AppWindow inherits Window {
         Rectangle {
             height: 84px;
             background: SkinState.bar-bg;
+            property <bool> amp: SkinState.kind == "AMP";
+            // How wide the song's part at the left is.
+            property <length> side: amp ? min(320px, (self.width - 28px) / 3.4) : min(320px, (self.width - 28px) / 3);
+            if amp: AmpPart {
+                width: parent.width;
+                height: parent.height;
+                part: "bar";
+            }
+            // The display behind the song.
+            if amp: AmpPart {
+                x: 8px;
+                y: 10px;
+                width: parent.side - 42px;
+                height: 64px;
+                part: "well";
+            }
             Rectangle {
+                visible: !parent.amp;
                 y: 0;
                 height: 1px;
                 background: SkinState.bar-edge;
@@ -560,9 +598,9 @@ export component AppWindow inherits Window {
                 x: 14px;
                 y: 0;
                 height: parent.height;
-                width: min(320px, (parent.width - 28px) / 3);
+                width: parent.side;
                 spacing: 12px;
-                alignment: start;
+                alignment: parent.amp ? stretch : start;
                 VerticalLayout {
                     alignment: center;
                     Cover {
@@ -576,7 +614,7 @@ export component AppWindow inherits Window {
                     min-width: 40px;
                     Text {
                         text: song-title;
-                        color: SkinState.bar-text;
+                        color: SkinState.kind == "AMP" ? white : SkinState.bar-text;
                         font-size: 14px;
                         font-weight: 600;
                         overflow: elide;
@@ -584,8 +622,8 @@ export component AppWindow inherits Window {
                     ArtistLinks {
                         names: song-artists;
                         fallback: song-artist;
-                        fg: SkinState.bar-muted;
-                        hover: SkinState.bar-text;
+                        fg: SkinState.kind == "AMP" ? #00E800 : SkinState.bar-muted;
+                        hover: SkinState.kind == "AMP" ? white : SkinState.bar-text;
                         open(n) => { open-artist(n); }
                     }
                 }
@@ -595,48 +633,80 @@ export component AppWindow inherits Window {
                         icon: liked ? Icons.heart-fill : Icons.heart;
                         fg: liked ? Theme.accent : Theme.muted;
                         lit: liked;
+                        amp: "key:heart";
                         clicked => { toggle-like(); }
                     }
                 }
             }
             // Middle: controls and seek, in the exact middle of the window.
             VerticalLayout {
-                width: min(640px, parent.width - 2 * min(320px, (parent.width - 28px) / 3) - 56px);
+                width: min(640px, parent.width - 2 * parent.side - 56px);
                 x: (parent.width - self.width) / 2;
                 y: 0;
                 height: parent.height;
                 alignment: center;
-                spacing: 2px;
+                spacing: SkinState.kind == "AMP" ? 6px : 2px;
                 HorizontalLayout {
                     alignment: center;
-                    spacing: 8px;
+                    spacing: SkinState.kind == "AMP" ? 4px : 8px;
                     PlayerButton {
                         icon: Icons.shuffle;
+                        amp: "word:SHUF";
+                        amp-w: 60px;
                         fg: Theme.muted;
                         clicked => { shuffle(); }
                     }
                     PlayerButton {
                         icon: Icons.prev;
+                        amp: "key:prev";
+                        amp-w: 50px;
                         clicked => { prev(); }
                     }
                     PlayerButton {
                         icon: playing ? Icons.pause : Icons.play;
+                        amp: playing ? "key:pause" : "key:play";
+                        amp-w: 64px;
                         size: 44px;
                         filled: true;
                         clicked => { play-pause(); }
                     }
                     PlayerButton {
                         icon: Icons.next;
+                        amp: "key:next";
+                        amp-w: 50px;
                         clicked => { next(); }
                     }
                     PlayerButton {
                         icon: Icons.repeat-one;
+                        amp: "toggle:REPT";
+                        amp-w: 72px;
                         fg: repeat-one ? Theme.accent : Theme.muted;
                         lit: repeat-one;
                         clicked => { toggle-repeat(); }
                     }
                 }
-                HorizontalLayout {
+                if SkinState.kind == "AMP": HorizontalLayout {
+                    spacing: 8px;
+                    AmpPart {
+                        width: 50px;
+                        height: 20px;
+                        part: "right:" + pos-text;
+                    }
+                    AmpBar {
+                        height: 20px;
+                        horizontal-stretch: 1;
+                        part: "seek";
+                        knob: 46px;
+                        shown: progress;
+                        released(v) => { seek(v); }
+                    }
+                    AmpPart {
+                        width: 50px;
+                        height: 20px;
+                        part: "left:" + dur-text;
+                    }
+                }
+                if SkinState.kind != "AMP": HorizontalLayout {
                     spacing: 8px;
                     Text {
                         text: pos-text;
@@ -673,6 +743,7 @@ export component AppWindow inherits Window {
                 VerticalLayout {
                     alignment: center;
                     list-btn := PlayerButton {
+                        amp: "key:list";
                         icon: Icons.list;
                         clicked => {
                             menu-from-bar = true;
@@ -685,13 +756,23 @@ export component AppWindow inherits Window {
                     alignment: center;
                     PlayerButton {
                         icon: muted ? Icons.mute : Icons.volume;
+                        amp: muted ? "key:mute" : "key:sound";
                         fg: Theme.muted;
                         clicked => { toggle-mute(); }
                     }
                 }
                 VerticalLayout {
                     alignment: center;
-                    Bar {
+                    if SkinState.kind == "AMP": AmpBar {
+                        width: 110px;
+                        height: 26px;
+                        part: "volume";
+                        knob: 28px;
+                        value <=> volume;
+                        moved(v) => { set-volume(v); }
+                        released(v) => { set-volume(v); }
+                    }
+                    if SkinState.kind != "AMP": Bar {
                         track: SkinState.bar-track;
                         fill: SkinState.bar-fill;
                         knob: SkinState.bar-knob;
@@ -705,6 +786,7 @@ export component AppWindow inherits Window {
                     alignment: center;
                     PlayerButton {
                         icon: Icons.full-screen;
+                        amp: "key:full";
                         clicked => { big-clock(true); }
                     }
                 }
@@ -720,7 +802,7 @@ export component AppWindow inherits Window {
     }
     if menu-open: PlaylistMenu {
         // From the bar: opens right above the button that was clicked.
-        x: menu-from-bar ? max(8px, min(root.width - self.width - 8px, menu-at - self.width / 2)) : 90px;
+        x: menu-from-bar ? max(8px, min(root.width - self.width - 8px, menu-at - self.width / 2)) : SkinState.rail-w + 6px;
         y: menu-from-bar ? root.height - 84px - self.height - 6px : 10px;
         height: min(540px, root.height - 120px);
         rows: playlist-rows;
@@ -752,8 +834,9 @@ export component AppWindow inherits Window {
         clicked => { clock-menu-open = false; }
     }
     if clock-menu-open: ClockMenu {
-        x: 84px + 20px;
+        x: SkinState.rail-w + 20px;
         y: 66px;
+        room: root.height - 66px - 12px;
     }
     // Night mode: a dark layer over everything (lets clicks through).
     Rectangle {

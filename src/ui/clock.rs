@@ -270,6 +270,8 @@ pub fn wire(ui: &AppWindow) {
             "esc" => {
                 if super::party::running() {
                     super::party::stop(&ui);
+                } else if ui.global::<crate::SkinState>().get_presets_open() {
+                    ui.global::<crate::SkinState>().set_presets_open(false);
                 } else if ui.get_clock_menu_open() || ui.get_menu_open() {
                     ui.set_clock_menu_open(false);
                     ui.set_menu_open(false);
@@ -400,6 +402,7 @@ fn tick(weak: &Weak<AppWindow>) {
     cs.set_text(look::color(pal.text));
     cs.set_muted(look::color(pal.muted));
     cs.set_bg(look::color(pal.bg));
+    cs.set_framed(scene == Scene::Amp);
     let use_24h = e.prefs.use_24h();
     let face = e.clock_face.get();
     let ink = e.clock_color.get();
@@ -457,8 +460,14 @@ fn tick(weak: &Weak<AppWindow>) {
             // The picture: its still parts are drawn once; its moving parts are made once as a
             // loop of frames in the background and then just played back (not while party mode
             // covers the big one).
-            let (w, h) = s.sizes[which];
-            let picture = theme_picture(w, h);
+            let (mut w, mut h) = s.sizes[which];
+            if scene == Scene::Amp {
+                // Sharp pixels and no moving parts: drawn at the screen's own size.
+                let up = |v: u32| (v as f32 / [0.75, 0.6][bi]).round() as u32;
+                (w, h) = (up(w), up(h));
+            }
+            // A redeemed theme's own picture, unless another clock picture is chosen.
+            let picture = if scene == Scene::None { theme_picture(w, h) } else { None };
             let key = format!("{w}x{h}|{}|{:?}|{}", pal.name, scene, picture.as_ref().map_or(String::new(), |p| format!("{}x{}", p.width(), p.height())));
             let mut fresh = motion_changed;
             if w > 0 && h > 0 && s.keys[which] != key {

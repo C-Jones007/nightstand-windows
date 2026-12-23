@@ -163,6 +163,10 @@ impl Engine {
             prefs,
         };
         e.genre_playlists.set(e.load_genre_playlists());
+        // The Retro Amp was already on before it had its own clock.
+        if e.skin.get() == "AMP" {
+            e.amp_clock(true);
+        }
         e
     }
 
@@ -175,7 +179,34 @@ impl Engine {
         self.prefs.set_theme(n);
         self.theme.set(n.into());
     }
-    pub fn set_skin(&self, n: &str) { self.prefs.set_skin(n); self.skin.set(n.into()); }
+    pub fn set_skin(&self, n: &str) {
+        let was = self.skin.get();
+        self.prefs.set_skin(n);
+        self.skin.set(n.into());
+        if (was == "AMP") != (n == "AMP") {
+            self.amp_clock(n == "AMP");
+        }
+    }
+    /// The Retro Amp brings its own clock and clock background. Any other face or picture can be
+    /// picked while it is on; without the skin, what was there before comes back.
+    fn amp_clock(&self, on: bool) {
+        use super::season::AMP;
+        let before = self.prefs.clock_before();
+        if on && before.is_empty() {
+            self.prefs.set_clock_before(&format!("{}|{}", self.clock_face.get(), self.clock_scene.get()));
+            self.set_clock_face("AMP");
+            self.set_clock_scene(AMP);
+        } else if !on && !before.is_empty() {
+            let (face, scene) = before.split_once('|').unwrap_or(("DIGITAL", ""));
+            if self.clock_face.get() == "AMP" {
+                self.set_clock_face(face);
+            }
+            if self.clock_scene.get() == AMP {
+                self.set_clock_scene(scene);
+            }
+            self.prefs.set_clock_before("");
+        }
+    }
     pub fn set_clock_scene(&self, n: &str) {
         use super::season::{is_seasonal, SEA};
         let cur = self.clock_scene.get();

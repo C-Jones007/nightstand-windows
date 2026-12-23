@@ -34,6 +34,8 @@ export global ClockState {
     in property <color> text;
     in property <color> muted;
     in property <color> bg;
+    // The background is a window with a title bar at the top (Retro Amp): the day goes under it.
+    in property <bool> framed;
     in property <string> weekday;
     in property <string> date;
     in property <string> long-date;
@@ -91,7 +93,7 @@ export component ClockStrip inherits Rectangle {
     VerticalLayout {
         padding-left: 26px;
         padding-right: 26px;
-        padding-top: 18px;
+        padding-top: ClockState.framed ? 38px : 18px;
         padding-bottom: 22px;
         HorizontalLayout {
             Text {
@@ -225,7 +227,7 @@ export component BigClock inherits Rectangle {
     }
     RoundButton {
         x: parent.width - self.width - 14px;
-        y: 14px;
+        y: ClockState.framed ? 66px : 14px;
         icon: Icons.music;
         size: 40px;
         fg: ClockState.muted.with-alpha(0.6);
@@ -236,8 +238,11 @@ export component BigClock inherits Rectangle {
 // Clock face, clock colour and picture.
 export component ClockMenu inherits Rectangle {
     callback close();
+    // The most it may be tall (it scrolls when there is more).
+    in property <length> room: 2000px;
     width: 340px;
-    height: col.preferred-height;
+    height: min(room, col.preferred-height);
+    clip: true;
     border-radius: 14px;
     background: Theme.rail;
     border-width: 1px;
@@ -245,6 +250,8 @@ export component ClockMenu inherits Rectangle {
     drop-shadow-blur: 24px;
     drop-shadow-color: #0008;
     TouchArea { }
+    Flickable {
+    content-height: col.preferred-height;
     col := VerticalLayout {
         padding: 14px;
         spacing: 8px;
@@ -253,9 +260,9 @@ export component ClockMenu inherits Rectangle {
             color: Theme.muted;
             font-size: 12px;
         }
-        // 8 faces in two rows of four.
+        // The faces in rows of four.
         Rectangle {
-            height: 66px;
+            height: Math.ceil(ClockState.faces.length / 4) * 36px - 6px;
             for f[i] in ClockState.faces: Rectangle {
                 x: Math.mod(i, 4) * 78px;
                 y: Math.floor(i / 4) * 36px;
@@ -302,7 +309,7 @@ export component ClockMenu inherits Rectangle {
             }
         }
         Text {
-            text: "Theme";
+            text: "Background picture";
             color: Theme.muted;
             font-size: 12px;
         }
@@ -348,5 +355,6 @@ export component ClockMenu inherits Rectangle {
                 clicked => { ClockState.pick-scene(i); }
             }
         }
+    }
     }
 }

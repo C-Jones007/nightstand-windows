@@ -11,6 +11,16 @@ static SMOOTH: Mutex<[f32; BANDS]> = Mutex::new([0.0; BANDS]);
 
 /// The 16 band levels now (0…1), or None if no sound is coming out.
 pub fn read() -> Option<[f32; BANDS]> {
+    let now = read_bands::<BANDS>()?;
+    let mut smooth = SMOOTH.lock().unwrap();
+    for b in 0..BANDS {
+        smooth[b] = now[b].max(smooth[b] * 0.8);
+    }
+    Some(*smooth)
+}
+
+/// The levels right now in B bands from 40 Hz to 16 kHz, not smoothed.
+pub fn read_bands<const B: usize>() -> Option<[f32; B]> {
     let (samples, rate) = player().last_samples_and_rate(N);
     if samples.len() < N || samples.iter().all(|s| s.abs() < 1e-5) {
         return None;
@@ -22,11 +32,10 @@ pub fn read() -> Option<[f32; BANDS]> {
         re[i] = samples[i] as f64 * w;
     }
     fft(&mut re, &mut im);
-    let mut smooth = SMOOTH.lock().unwrap();
-    let mut out = [0f32; BANDS];
-    for b in 0..BANDS {
-        let f0 = 40.0 * 400f64.powf(b as f64 / BANDS as f64);
-        let f1 = 40.0 * 400f64.powf((b + 1) as f64 / BANDS as f64);
+    let mut out = [0f32; B];
+    for b in 0..B {
+        let f0 = 40.0 * 400f64.powf(b as f64 / B as f64);
+        let f1 = 40.0 * 400f64.powf((b + 1) as f64 / B as f64);
         let i0 = ((f0 * N as f64 / rate as f64) as usize).max(1);
         let i1 = ((f1 * N as f64 / rate as f64) as usize).max(i0 + 1);
         let mut peak = 0f64;
@@ -34,9 +43,7 @@ pub fn read() -> Option<[f32; BANDS]> {
             peak = peak.max((re[i] * re[i] + im[i] * im[i]).sqrt());
         }
         let db = 20.0 * (peak + 1e-9).log10();
-        let v = ((db + 20.0) / 50.0).clamp(0.0, 1.0) as f32;
-        smooth[b] = v.max(smooth[b] * 0.8);
-        out[b] = smooth[b];
+        out[b] = ((db + 20.0) / 50.0).clamp(0.0, 1.0) as f32;
     }
     Some(out)
 }

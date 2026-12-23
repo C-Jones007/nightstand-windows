@@ -127,6 +127,8 @@ impl Prefs {
     // What was used before a seasonal (or code-only) colour theme / clock picture, to go back to.
     s_pref!(theme_before, set_theme_before, "theme_before", "");
     s_pref!(scene_before, set_scene_before, "scene_before", "");
+    // The clock's "face|picture" from before the Retro Amp skin, "" while that skin is off.
+    s_pref!(clock_before, set_clock_before, "clock_before", "");
     // Player skin: NONE, AMP, WHEEL, VINYL, CHERRY or "x:<id>" for a redeemed one.
     s_pref!(skin, set_skin, "skin", "NONE");
     // The clock picture (Beach, Night, Campfire, Forest), or "" for Normalized.

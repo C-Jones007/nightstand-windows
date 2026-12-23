@@ -1,14 +1,15 @@
 //! The skins on the Playing page: picks the skin, draws it (skindraw) about 30 times a second
 //! while something moves, loads the cover for it, and handles clicks, drags and the wheel.
 
+use super::ampdraw::{self as ad, BARS};
 use super::clockdraw::Fonts;
 use super::look::{self, Palette, SKINS};
 use super::skindraw::{self as sd, Ctx, Hits, Song};
-use crate::audio::levels::{self, BANDS};
+use crate::audio::levels;
 use crate::audio::player::player;
 use crate::core::engine::engine;
 use crate::{AppWindow, SkinState};
-use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, Weak};
+use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedString, VecModel, SharedPixelBuffer, Timer, TimerMode, Weak};
 use std::cell::RefCell;
 use std::sync::Arc;
 use super::worker::Job;
@@ -30,8 +31,14 @@ struct St {
     size: (f32, f32),
     t: f64,
     last: Option<Instant>,
-    levels: [f32; BANDS],
-    peaks: [f32; BANDS],
+    levels: [f32; BARS],
+    peaks: [f32; BARS],
+    /// Retro Amp: the picture of the sound (0 bars, 1 line, 2 off), time left instead of played,
+    /// a short message in place of the title, and holding the list's scroll bar.
+    vis: u8,
+    left: bool,
+    msg: Option<(String, Instant)>,
+    bar_drag: bool,
     spin: f32,
     /// The tone arm angle (degrees), its speed, and the platter speed (degrees a second).
     arm: f32,
@@ -46,7 +53,7 @@ struct St {
     queue_key: (i32, i32),
     hits: Hits,
     drag: Option<f32>,
-    /// The Retro Amp equalizer band being dragged.
+    /// The Retro Amp equalizer band being dragged (PRE = the preamp).
     eq_drag: Option<usize>,
     /// Keep drawing until then (things settling after a pause).
     settle_until: Option<Instant>,
@@ -136,6 +143,41 @@ fn palette(kind: &str) -> Palette {
     SKINS.iter().find(|k| k.id == kind).and_then(|k| k.palette).unwrap_or_else(|| look::named(&engine().theme.get()))
 }
 
+/// The preamp's slider, as a band number.
+const PRE: usize = 10;
+
+/// Shows a short message in the Retro Amp's display.
+fn say(m: String) {
+    ST.with(|s| s.borrow_mut().msg = Some((m, Instant::now() + Duration::from_millis(2000))));
+}
+
+fn set_band(b: usize, v: f32) {
+    use crate::audio::eq;
+    eq::change_live(|q| {
+        if b == PRE {
+            // The preamp set by hand works in the advanced view, without the automatic one.
+            q.preamp_db = v;
+            q.auto_preamp = false;
+            q.advanced = true;
+        } else {
+            q.bands[b] = v;
+            q.preset = "Custom".into();
+        }
+        q.on = true;
+    });
+    let name = if b == PRE { "PREAMP".to_string() } else { format!("{}HZ", eq::FREQ_LABELS[b].to_uppercase()) };
+    say(format!("EQ: {name} {v:+.1} DB"));
+}
+
+/// Scrolls the song list to where the scroll bar is held.
+fn drag_bar(bar: (f32, f32, f32, f32), rows: usize, y: f32) {
+    ST.with(|s| {
+        let mut s = s.borrow_mut();
+        let max = s.queue.len().saturating_sub(rows) as f32;
+        s.scroll = (((y - bar.1) / bar.3.max(1.0)).clamp(0.0, 1.0) * max).round() as usize;
+    });
+}
+
 fn seek_frac(f: f32) {
     let d = player().now.with(|n| n.duration_ms);
     if d > 0 {
@@ -178,6 +220,33 @@ pub fn wire(ui: &AppWindow) {
         pointer(&ui, what, x, y);
         wake();
     });
+    // The Retro Amp's buttons and frames in the side bar and the bottom bar.
+    ss.on_amp_part(|name, w, h, scale, value, on, down| {
+        let (pw, ph) = ((w * scale).round() as u32, (h * scale).round() as u32);
+        if pw == 0 || ph == 0 || pw > 8192 || ph > 8192 {
+            return Image::default();
+        }
+        let Some(mut pix) = Pixmap::new(pw, ph) else { return Image::default() };
+        ad::part(&mut pix, scale, &name, value, on, down);
+        Image::from_rgba8_premultiplied(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(pix.data(), pw, ph))
+    });
+    let names: Vec<SharedString> = crate::audio::eq::PRESETS.iter().map(|p| p.0.into()).collect();
+    ss.set_presets(ModelRc::new(VecModel::from(names)));
+    let weak = ui.as_weak();
+    ss.on_pick_preset(move |i| {
+        let Some((name, bands)) = crate::audio::eq::PRESETS.get(i as usize) else { return };
+        crate::audio::eq::change(|q| {
+            q.preset = name.to_string();
+            q.bands = *bands;
+            q.on = true;
+        });
+        say(format!("EQUALIZER: {}", name.to_uppercase()));
+        if let Some(ui) = weak.upgrade() {
+            ui.global::<SkinState>().set_presets_open(false);
+            super::equalizer::refresh(&ui, true);
+        }
+        wake();
+    });
     show_kind(ui);
     let weak = ui.as_weak();
     engine().skin.on_change(move |_| {
@@ -197,7 +266,7 @@ pub fn wire(ui: &AppWindow) {
 
 /// Draw again for a moment (after a click or a change).
 fn wake() {
-    ST.with(|s| s.borrow_mut().settle_until = Some(Instant::now() + Duration::from_millis(1500)));
+    ST.with(|s| s.borrow_mut().settle_until = Some(Instant::now() + Duration::from_millis(2200)));
 }
 
 fn show_kind(ui: &AppWindow) {
@@ -208,6 +277,8 @@ fn show_kind(ui: &AppWindow) {
     ss.set_text(look::color(p.text));
     ss.set_accent(look::color(p.accent));
     ss.set_on_accent(look::color(p.on_accent));
+    ss.set_scale(ui.window().scale_factor());
+    ss.set_presets_open(false);
     ss.set_kind(if k.starts_with("x:") { "EXTRA".into() } else { k.clone().into() });
     ST.with(|s| s.borrow_mut().extra = None);
     ST.with(|s| s.borrow_mut().key.clear());
@@ -224,32 +295,53 @@ fn pointer(ui: &AppWindow, what: i32, x: f32, y: f32) {
                 use crate::audio::eq;
                 if sd::inside(e.on, x, y) {
                     eq::change(|q| q.on = !q.on);
+                    say(format!("EQUALIZER: {}", if eq::get().on { "ON" } else { "OFF" }));
                     return;
                 }
                 if sd::inside(e.preset, x, y) {
-                    eq::change(|q| {
-                        let at = eq::PRESETS.iter().position(|(n, _)| *n == q.preset).map(|i| (i + 1) % eq::PRESETS.len()).unwrap_or(0);
-                        q.preset = eq::PRESETS[at].0.to_string();
-                        q.bands = eq::PRESETS[at].1;
-                        q.on = true;
-                    });
+                    // Opens the list of presets under the button.
+                    let ss = ui.global::<SkinState>();
+                    let now = eq::get().preset;
+                    ss.set_preset_at(eq::PRESETS.iter().position(|(n, _)| *n == now).map_or(-1, |i| i as i32));
+                    ss.set_presets_x(e.preset.0 + e.preset.2);
+                    ss.set_presets_y(e.preset.1 + e.preset.3);
+                    ss.set_presets_open(true);
                     return;
                 }
                 if sd::inside(e.reset, x, y) {
                     eq::change(|q| {
                         q.preset = "Flat".into();
                         q.bands = [0.0; 10];
+                        // Back to the automatic preamp too (0 dB when every band is flat).
+                        q.auto_preamp = true;
                     });
+                    say("EQUALIZER: FLAT".into());
                     return;
                 }
-                if let Some(b) = e.band_at(x, y) {
-                    let v = e.db_at(y);
-                    eq::change_live(|q| {
-                        q.bands[b] = v;
-                        q.preset = "Custom".into();
-                        q.on = true;
-                    });
+                if let Some(b) = if sd::inside(e.pre, x, y) { Some(PRE) } else { e.band_at(x, y) } {
+                    set_band(b, e.db_at(y));
                     ST.with(|s| s.borrow_mut().eq_drag = Some(b));
+                    return;
+                }
+            }
+            if hits.time.is_some_and(|r| sd::inside(r, x, y)) {
+                ST.with(|s| {
+                    let mut s = s.borrow_mut();
+                    s.left = !s.left;
+                });
+                return;
+            }
+            if hits.vis.is_some_and(|r| sd::inside(r, x, y)) {
+                ST.with(|s| {
+                    let mut s = s.borrow_mut();
+                    s.vis = (s.vis + 1) % 3;
+                });
+                return;
+            }
+            if let (Some(b), Some(l)) = (hits.bar, hits.list) {
+                if sd::inside((b.0, l.y, b.2, l.h), x, y) {
+                    ST.with(|s| s.borrow_mut().bar_drag = true);
+                    drag_bar(b, l.rows, y);
                     return;
                 }
             }
@@ -298,8 +390,11 @@ fn pointer(ui: &AppWindow, what: i32, x: f32, y: f32) {
         }
         1 => {
             if let (Some(e), Some(b)) = (hits.eq, ST.with(|s| s.borrow().eq_drag)) {
-                let v = e.db_at(y);
-                crate::audio::eq::change_live(|q| q.bands[b] = v);
+                set_band(b, e.db_at(y));
+                return;
+            }
+            if let (true, Some(b), Some(l)) = (ST.with(|s| s.borrow().bar_drag), hits.bar, hits.list) {
+                drag_bar(b, l.rows, y);
                 return;
             }
             let Some((cx, cy, _)) = hits.wheel else { return };
@@ -318,7 +413,11 @@ fn pointer(ui: &AppWindow, what: i32, x: f32, y: f32) {
             }
         }
         _ => {
-            ST.with(|s| s.borrow_mut().drag = None);
+            ST.with(|s| {
+                let mut s = s.borrow_mut();
+                s.drag = None;
+                s.bar_drag = false;
+            });
             // Done dragging an equalizer band: save it.
             if ST.with(|s| s.borrow_mut().eq_drag.take()).is_some() {
                 // The same preset name as in Settings: a preset's own when the bands match it.
@@ -358,7 +457,9 @@ pub(super) fn decode_pixmap(bytes: &[u8], max: u32) -> Option<Pixmap> {
 fn tick(weak: &Weak<AppWindow>) {
     let Some(ui) = weak.upgrade() else { return };
     let k = kind();
+    ui.global::<SkinState>().set_scale(ui.window().scale_factor());
     if k.is_empty() || ui.get_page() != 0 || ui.get_big_on() || !super::shell::window_shown() {
+        ui.global::<SkinState>().set_presets_open(false);
         ST.with(|s| s.borrow_mut().last = None);
         return;
     }
@@ -375,18 +476,18 @@ fn tick(weak: &Weak<AppWindow>) {
         }
         // Moving parts.
         if k == "AMP" {
-            let real = if n.is_playing { levels::read() } else { None };
+            let real = if n.is_playing { levels::read_bands::<BARS>() } else { None };
             let t = s.t;
-            for i in 0..BANDS {
+            for i in 0..BARS {
                 let target = if let Some(r) = real {
                     r[i]
                 } else if n.is_playing {
                     let fi = i as f64;
-                    (((t * (3.1 + (i % 5) as f64 * 0.9) + fi * 1.3).sin() * 0.5 + 0.5) * (0.35 + 0.65 * ((t * 1.7 + fi * 0.6).sin() * 0.5 + 0.5)) * (1.0 - fi / (BANDS as f64 * 1.8))) as f32
+                    (((t * (3.1 + (i % 5) as f64 * 0.9) + fi * 1.3).sin() * 0.5 + 0.5) * (0.35 + 0.65 * ((t * 1.7 + fi * 0.6).sin() * 0.5 + 0.5)) * (1.0 - fi / (BARS as f64 * 1.8))) as f32
                 } else {
                     0.0
                 };
-                s.levels[i] = if target > s.levels[i] { target } else { (s.levels[i] - 0.04).max(0.0) };
+                s.levels[i] = if target > s.levels[i] { target } else { (s.levels[i] - 0.07).max(0.0) };
                 s.peaks[i] = if s.levels[i] > s.peaks[i] { s.levels[i] } else { (s.peaks[i] - 0.012).max(0.0) };
             }
         }
@@ -491,7 +592,7 @@ fn tick(weak: &Weak<AppWindow>) {
             return;
         }
         let liked = n.track.as_ref().is_some_and(|t| e.liked.with(|l| l.contains(&t.id())));
-        let key = format!("{k}|{pw}x{ph}|{:?}|{}|{}|{}|{}|{}|{}", n.track.as_ref().map(|t| t.id()), n.position_ms / 1000, n.play_when_ready, n.is_playing, liked, n.index, s.scroll) + &format!("|eq{}", crate::audio::eq::version());
+        let key = format!("{k}|{pw}x{ph}|{:?}|{}|{}|{}|{}|{}|{}", n.track.as_ref().map(|t| t.id()), n.position_ms / 1000, n.play_when_ready, n.is_playing, liked, n.index, s.scroll) + &format!("|eq{}|{}|{}|{}", crate::audio::eq::version(), s.vis, s.left, s.msg.as_ref().filter(|m| now < m.1).map_or("", |m| &m.0));
         let busy = (n.is_playing && animated) || (k == "VINYL" && s.moving) || s.settle_until.is_some_and(|u| now < u);
         if !busy && key == s.key {
             return;
@@ -515,6 +616,8 @@ fn tick(weak: &Weak<AppWindow>) {
         let (is_playing, play_when_ready, pos_ms, dur_ms, index, count) = (n.is_playing, n.play_when_ready, n.position_ms, n.duration_ms, n.index, n.count);
         let pal = s.extra.as_ref().filter(|_| k.starts_with("x:")).map(|x| x.pal).unwrap_or_else(|| palette(&k));
         let (levels, peaks, t, spin, arm) = (s.levels, s.peaks, s.t, s.spin, s.arm);
+        let (vis, left, msg) = (s.vis, s.left, s.msg.as_ref().filter(|m| now < m.1).map(|m| m.0.clone()));
+        let (wave, rate) = if k == "AMP" { player().last_samples_and_rate(if vis == 1 && is_playing { 1024 } else { 1 }) } else { (vec![], 0) };
         // The parts that stay still are drawn once and kept; each frame starts from a copy.
         let layered = k != "WHEEL";
         let base_key = format!(
@@ -539,7 +642,7 @@ fn tick(weak: &Weak<AppWindow>) {
             let draw = |pix: &mut Pixmap, layer: u8| -> Hits {
                 let mut cx = Ctx { pix, t: Transform::from_scale(scale, scale), k: scale, fonts: &fonts, cover: cover.as_deref(), pal, layer };
                 match kind.as_str() {
-                    "AMP" => sd::amp(&mut cx, w, h, &song, &levels, &peaks, t),
+                    "AMP" => ad::amp(&mut cx, w, h, &song, &ad::Look { levels: &levels, peaks: &peaks, wave: if is_playing { &wave } else { &[] }, vis, left, msg: msg.as_deref(), rate, t }),
                     "WHEEL" => sd::wheel(&mut cx, w, h, &song),
                     "VINYL" => sd::vinyl(&mut cx, w, h, &song, spin, arm),
                     "CHERRY" => sd::cherry(&mut cx, w, h, &song, t),
@@ -580,7 +683,7 @@ pub fn bench() {
     let (w, h) = (983.0f32, 866.0f32);
     let q: Vec<(String, String)> = (0..20).map(|i| (format!("Artist {i}"), format!("A long song title number {i}"))).collect();
     let song = Song { title: "Take Me Home", artist: "Someone", is_playing: true, play_when_ready: true, pos_ms: 14_000, dur_ms: 140_000, index: 0, count: 20, liked: true, queue: &q, queue_start: 0, scroll: 0 };
-    let levels = [0.5f32; BANDS];
+    let levels = [0.5f32; BARS];
     let time = |name: &str, f: &mut dyn FnMut()| {
         let t0 = Instant::now();
         for _ in 0..20 {
@@ -598,7 +701,7 @@ pub fn bench() {
             let mut pix = Pixmap::new(w as u32, h as u32).unwrap();
             let mut cx = Ctx { pix: &mut pix, t: Transform::identity(), k: 1.0, fonts: &fonts, cover: None, pal, layer };
             match k {
-                "AMP" => sd::amp(&mut cx, w, h, &song, &levels, &levels, 1.0),
+                "AMP" => ad::amp(&mut cx, w, h, &song, &ad::Look { levels: &levels, peaks: &levels, wave: &[], vis: 0, left: false, msg: None, rate: 48000, t: 1.0 }),
                 "WHEEL" => sd::wheel(&mut cx, w, h, &song),
                 "VINYL" => sd::vinyl(&mut cx, w, h, &song, 30.0, 0.3),
                 _ => sd::cherry(&mut cx, w, h, &song, 1.0),

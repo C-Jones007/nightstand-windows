@@ -7,7 +7,10 @@ All changes to Nightstand Player for Windows, newest first. Downloads are on the
 
 - New: the side bar (Moods, Playing, Search, Playlists, Clock, Settings) takes the look of the chosen skin too.
 - New: the whole player bar at the bottom (background, text, buttons, seek and volume bars) takes the look of the chosen skin; the skin no longer has a second set of buttons.
-- New: the Retro Amp skin shows the player and an equalizer side by side, with the song list under both. Drag the sliders, click the preset name for the next preset, ON to switch it on or off, FLAT to reset.
+- New: the Retro Amp skin is redrawn in sharp pixels like a late-1990s player: player and equalizer side by side, the song list under both, and matching side bar, buttons, seek bar and volume.
+- New: the Retro Amp's equalizer has a preamp slider, a curve, ON, FLAT, and a PRESETS button that opens a list of all presets.
+- New: click the Retro Amp's time to see the time left, or its bars to change the picture of the sound. Drag the song list's scroll bar to move through it.
+- New: an "Amp" clock face with the Retro Amp's green digits, and a "Retro Amp" clock background. The skin turns both on; any other background picture can be picked in the clock's menu, and your old clock comes back when you leave the skin.
 - New: the skins' song lists scroll with the mouse wheel, and a click on a song plays it.
 - New: saved songs are kept as MP3, which every music player can play; older saved songs are turned into MP3 in the background.
 - New: saved songs and their covers are named "Artist - Song"; songs already saved are renamed. Files of your own with the same name are never written over.

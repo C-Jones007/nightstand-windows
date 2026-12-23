@@ -9,8 +9,8 @@ use tiny_skia::{
     Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Paint, Path, PathBuilder, Pixmap, Point, RadialGradient, Rect, Shader, SpreadMode, Stroke, Transform,
 };
 
-pub const FACES: [&str; 8] = ["DIGITAL", "ANALOG", "FLIP", "MINIMAL", "NEON", "LED", "RINGS", "WORDS"];
-pub const FACE_LABELS: [&str; 8] = ["Digital", "Analog", "Flip", "Minimal", "Neon", "LED", "Rings", "Words"];
+pub const FACES: [&str; 9] = ["DIGITAL", "ANALOG", "FLIP", "MINIMAL", "NEON", "LED", "RINGS", "WORDS", "AMP"];
+pub const FACE_LABELS: [&str; 9] = ["Digital", "Analog", "Flip", "Minimal", "Neon", "LED", "Rings", "Words", "Amp"];
 pub const INKS: [&str; 8] = ["THEME", "WHITE", "AMBER", "RED", "PINK", "VIOLET", "CYAN", "LIME"];
 
 pub fn ink_color(name: &str) -> Option<u32> {
@@ -36,13 +36,15 @@ pub enum Scene {
     Christmas,
     Halloween,
     Sea,
+    Amp,
 }
 
 /// The clock pictures: name, scene and the clock area's colours. Seasonal ones and the
 /// code-only one are in this list too; `scenes()` leaves out what isn't available now.
-pub fn all_scenes() -> [(&'static str, Scene, Palette); 7] {
+pub fn all_scenes() -> [(&'static str, Scene, Palette); 8] {
     use super::look::palette as p;
     [
+        (crate::core::season::AMP, Scene::Amp, p("Retro Amp clock", 0xFF2D2D42, 0x59000000, 0x40000000, 0xFF00E800, 0xFFD8C27A, 0xFF00E800, 0xFF06140A, true)),
         ("Beach", Scene::Beach, p("Beach", 0xFF1E2A4A, 0x59000000, 0x33FFFFFF, 0xFFFFF8F0, 0xFFEBD9C8, 0xFFFFD166, 0xFF2A1A10, true)),
         ("Night", Scene::Night, p("Night", 0xFF070B1E, 0x40000000, 0x26FFFFFF, 0xFFEEF2FF, 0xFFA3AED4, 0xFFA9C7FF, 0xFF0A1030, true)),
         ("Campfire", Scene::Campfire, p("Campfire", 0xFF0B0705, 0x40000000, 0x26FFFFFF, 0xFFFFF1E6, 0xFFD1AE95, 0xFFFF8A3D, 0xFF1A0D05, true)),
@@ -421,6 +423,7 @@ pub fn draw_face(pix: &mut Pixmap, fonts: &Fonts, flip: &mut FlipState, a: &Face
                 stroke_text(target, &ft, x, y, c(ink.accent), stroke, t);
                 draw_text(target, &tail, x + ft.width, y + ft.baseline - tail.baseline, c(ink.text), t);
             }
+            "AMP" => amp_face(target, ink_color(a.ink), w, h, &hm, now.second(), &ampm, a.centered),
             "LED" => led(target, fonts, &ink, w, h, &hm, &ampm, a.centered),
             "RINGS" => {
                 let size = w.min(h);
@@ -502,6 +505,63 @@ fn arc(pix: &mut Pixmap, cx: f32, cy: f32, r: f32, frac: f32, width: f32, col: C
     }
     if let Some(p) = pb.finish() {
         pix.stroke_path(&p, &solid(col), &s, Transform::identity(), None);
+    }
+}
+
+/// The Retro Amp player's display: its big green digits, the seconds as a row of bars, and the
+/// seconds as a number. Its black screen keeps it easy to read on any background picture.
+#[allow(clippy::too_many_arguments)]
+fn amp_face(pix: &mut Pixmap, col: Option<u32>, w: f32, h: f32, hm: &str, sec: u32, ampm: &str, centered: bool) {
+    use super::ampdraw as ad;
+    let id = Transform::identity();
+    let (gw, gh) = (68.0, 35.0);
+    // The big clock leaves room to see the background picture. Whole steps keep the edges clean.
+    let room = if centered { 0.8 } else { 1.0 };
+    let u = (w * room / gw).min(h * room / gh);
+    let u = if u >= 2.0 { u.floor() } else { u };
+    let (ox, oy) = (if centered { ((w - gw * u) / 2.0).floor() } else { 0.0 }, ((h - gh * u) / 2.0).floor());
+    let mut r = |x: f32, y: f32, rw: f32, rh: f32, cl: u32| rect(pix, ox + x * u, oy + y * u, rw * u, rh * u, &solid(c(cl)), id);
+    // The sunken screen.
+    r(0.0, 0.0, gw, gh, 0xFF12121C);
+    r(gw - 1.0, 0.0, 1.0, gh, 0xFF6C6C8C);
+    r(0.0, gh - 1.0, gw, 1.0, 0xFF6C6C8C);
+    r(1.0, 1.0, gw - 2.0, gh - 2.0, 0xFF000000);
+    let ink = col.unwrap_or(ad::GREEN);
+    // Hours and minutes (a one-digit hour leaves its first place empty).
+    let digits: Vec<i64> = hm.chars().filter_map(|ch| ch.to_digit(10)).map(i64::from).collect();
+    let skip = 4 - digits.len().min(4);
+    for (i, n) in digits.iter().enumerate() {
+        let x = 7.0 + [0.0, 12.0, 30.0, 42.0][(i + skip).min(3)];
+        for (k, s) in ad::SEGMENTS.iter().enumerate() {
+            if ad::lit(*n, k) {
+                r(x + s[0] as f32, 6.0 + s[1] as f32, s[2] as f32, s[3] as f32, ink);
+            }
+        }
+    }
+    r(31.0, 9.0, 2.0, 2.0, ink);
+    r(31.0, 14.0, 2.0, 2.0, ink);
+    // Under them: the seconds, and AM or PM.
+    let mut write = |s: &str, x: f32, cl: u32| {
+        for (i, ch) in s.chars().enumerate() {
+            for (row, bits) in ad::glyph(ch).unwrap_or([0; 5]).iter().enumerate() {
+                for k in 0..5 {
+                    if (bits >> (4 - k)) & 1 == 1 {
+                        r(x + (i * 5 + k) as f32, 24.0 + row as f32, 1.0, 1.0, cl);
+                    }
+                }
+            }
+        }
+    };
+    write(&format!("{sec:02}"), 52.0, ink);
+    let from = if ampm.is_empty() { 7.0 } else { 20.0 };
+    if !ampm.is_empty() {
+        write(&ampm.to_uppercase(), 7.0, ad::GOLD);
+    }
+    let n = ((49.0 - from) / 2.0) as u32;
+    for i in 0..n {
+        let on = (i + 1) * 60 <= sec * n;
+        let cl = if !on { 0xFF182129 } else if col.is_some() { ink } else if i * 10 >= n * 8 { 0xFFEF3110 } else if i * 10 >= n * 6 { 0xFFD6B521 } else { 0xFF29CE10 };
+        r(from + i as f32 * 2.0, 24.0, 1.0, 5.0, cl);
     }
 }
 
@@ -660,6 +720,8 @@ pub fn draw_scene(pix: &mut Pixmap, scene: Scene, p: &Palette, use_rail: bool) {
     let moon = if w > h * 2.0 { (w * 0.64, h * 0.32) } else { (w * 0.9, h * 0.09) };
     match scene {
         Scene::None => {}
+        // About as big as the skin's own windows.
+        Scene::Amp => super::ampdraw::clock_window(pix, (m / 200.0).round() as i32),
         Scene::Beach => {
             let horizon = h * 0.62;
             rect(pix, 0.0, 0.0, w, horizon, &shader_paint(vgrad(0.0, horizon, &[(0.0, 0xFF1B2747), (0.45, 0xFF5B4677), (0.8, 0xFFC9705A), (1.0, 0xFFF2A65A)])), id);
@@ -850,7 +912,7 @@ pub fn draw_scene(pix: &mut Pixmap, scene: Scene, p: &Palette, use_rail: bool) {
 
 /// Does this picture have moving parts (drawn by `draw_scene_anim`)?
 pub fn scene_moves(scene: Scene) -> bool {
-    scene != Scene::None
+    !matches!(scene, Scene::None | Scene::Amp)
 }
 
 /// The moving parts repeat exactly every this many seconds, so they can be drawn once as a
@@ -884,7 +946,7 @@ pub fn draw_scene_anim(pix: &mut Pixmap, scene: Scene, t: f32, lp: bool) {
     let t = if lp { t.rem_euclid(LOOP_SECS) } else { t };
     let moon = if w > h * 2.0 { (w * 0.64, h * 0.32) } else { (w * 0.9, h * 0.09) };
     match scene {
-        Scene::None => {}
+        Scene::None | Scene::Amp => {}
         Scene::Beach => {
             let horizon = h * 0.62;
             let sx = w * 0.72;
