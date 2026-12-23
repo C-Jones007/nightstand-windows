@@ -61,6 +61,9 @@ pub struct Item {
     /// Kept for a chosen playlist (not part of the weekly liked set).
     #[serde(default)]
     pub playlist: bool,
+    /// The song's name, artist and cover are inside the file.
+    #[serde(default)]
+    pub tagged: bool,
 }
 fn m4a() -> String {
     "m4a".into()
@@ -255,6 +258,7 @@ impl OfflineStore {
         self.trim();
         // Songs saved before as .m4a or .webm become .mp3 too.
         self.convert_old();
+        self.tag_old();
 
         let (target, _) = limits();
         let plan = self.inner.lock().unwrap().plan.clone();
@@ -376,11 +380,47 @@ impl OfflineStore {
             if let Some(i) = self.inner.lock().unwrap().items.get_mut(&id) {
                 i.file = new;
                 i.ext = "mp3".into();
+                i.tagged = false;
             }
             self.save();
         }
         if total > 0 {
             log::i("Offline", format!("turned {total} saved songs into mp3"));
+        }
+    }
+
+    /// Puts the name, artist and cover inside a saved song's file, so other players show them. The
+    /// work is done on a copy, which takes the song's place only when this app can read it.
+    fn tag_saved(&self, id: &str) -> bool {
+        let Some(i) = self.inner.lock().unwrap().items.get(id).cloned() else { return false };
+        let f = self.dir().join(&i.file);
+        if i.tagged || !matches!(i.ext.as_str(), "mp3" | "m4a") || !f.exists() {
+            return false;
+        }
+        let part = self.dir().join(format!("{}.part", i.file));
+        let art = i.art_file.as_ref().and_then(|a| cover_bytes(&self.dir().join(a)));
+        let ok = std::fs::copy(&f, &part).is_ok()
+            && if i.ext == "mp3" { tag_mp3(&part, &i.track.title, &i.track.artist, art) } else { tag_m4a(&part, &i.track.title, &i.track.artist, art) }
+            && std::fs::read(&part).is_ok_and(|d| crate::audio::output::Song::open(d, &i.ext, i.duration_ms).is_ok())
+            && std::fs::rename(&part, &f).is_ok();
+        if !ok {
+            let _ = std::fs::remove_file(&part);
+            log::w("Offline", "couldn't put the name inside a saved song");
+            return false;
+        }
+        if let Some(x) = self.inner.lock().unwrap().items.get_mut(id) {
+            x.tagged = true;
+        }
+        self.save();
+        true
+    }
+
+    /// [`tag_saved`] for the songs saved by older versions. Blocks.
+    fn tag_old(&self) {
+        let ids: Vec<String> = self.inner.lock().unwrap().items.iter().filter(|(_, i)| !i.tagged && i.ext != "webm").map(|(id, _)| id.clone()).collect();
+        if !ids.is_empty() {
+            let n = ids.iter().filter(|id| self.tag_saved(id)).count();
+            log::i("Offline", format!("put the name, artist and cover inside {n} of {} saved songs", ids.len()));
         }
     }
 
@@ -409,10 +449,11 @@ impl OfflineStore {
         }
         let mut g = self.inner.lock().unwrap();
         let playlist = g.lists.values().any(|l| l.iter().any(|x| x == id));
-        let old = g.items.insert(id.to_string(), Item { track: t.clone(), file, art_file: art, duration_ms, gain_db: 0.0, ext, playlist });
+        let old = g.items.insert(id.to_string(), Item { track: t.clone(), file, art_file: art, duration_ms, gain_db: 0.0, ext, playlist, tagged: false });
         drop(g);
         self.delete_replaced(old);
         self.save();
+        self.tag_saved(id);
         crate::core::debuglog::info("downloads", &format!("kept a song ({how})"), Some(&t), &[]);
         true
     }
@@ -481,16 +522,17 @@ impl OfflineStore {
         }
         // The folder was changed while this song downloaded: put it in the new one.
         if folder != self.dir() {
-            let mut i = Item { track: t.clone(), file, art_file: art, duration_ms: 0, gain_db: 0.0, ext: ext.clone(), playlist };
+            let mut i = Item { track: t.clone(), file, art_file: art, duration_ms: 0, gain_db: 0.0, ext: ext.clone(), playlist, tagged: false };
             self.move_item(&mut i, &folder, &self.dir());
             file = i.file;
             art = i.art_file;
         }
         let kb = std::fs::metadata(self.dir().join(&file)).map(|m| m.len() as usize).unwrap_or(got.data.len()) / 1024;
         let dur = if s.duration_ms > 0 { s.duration_ms } else { got.duration_ms };
-        let old = self.inner.lock().unwrap().items.insert(id, Item { track: t.clone(), file, art_file: art, duration_ms: dur, gain_db: s.gain_db, ext, playlist });
+        let old = self.inner.lock().unwrap().items.insert(id.clone(), Item { track: t.clone(), file, art_file: art, duration_ms: dur, gain_db: s.gain_db, ext, playlist, tagged: false });
         self.delete_replaced(old);
         self.save();
+        self.tag_saved(&id);
         log::i("Offline", format!("saved a song ({kb} KB)"));
         Got::Ok
     }
@@ -693,7 +735,7 @@ impl OfflineStore {
                 failed += 1;
                 continue;
             }
-            let art = i.art_file.as_ref().and_then(|a| std::fs::read(from.join(a)).ok());
+            let art = i.art_file.as_ref().and_then(|a| cover_bytes(&from.join(a)));
             if i.ext == "m4a" {
                 tag_m4a(&part, &i.track.title, &i.track.artist, art);
             } else if i.ext == "mp3" {
@@ -784,10 +826,22 @@ fn make_mp3(folder: &std::path::Path, file: &str) -> Option<String> {
     }
 }
 
+/// A saved cover as JPEG or PNG (some are WebP, which other players can't read inside a song).
+fn cover_bytes(path: &std::path::Path) -> Option<Vec<u8>> {
+    let b = std::fs::read(path).ok()?;
+    if b.starts_with(&[0xFF, 0xD8]) || b.starts_with(&[0x89, b'P']) {
+        return Some(b);
+    }
+    let img = image::load_from_memory(&b).ok()?.into_rgb8();
+    let mut out = vec![];
+    img.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 88)).ok()?;
+    Some(out)
+}
+
 /// Writes the song's name, artist and cover into an .mp3 file (an ID3v2.3 tag in front of it),
 /// so phones and players show them.
-fn tag_mp3(path: &std::path::Path, title: &str, artist: &str, art: Option<Vec<u8>>) {
-    let Ok(mut audio) = std::fs::read(path) else { return };
+fn tag_mp3(path: &std::path::Path, title: &str, artist: &str, art: Option<Vec<u8>>) -> bool {
+    let Ok(mut audio) = std::fs::read(path) else { return false };
     // Drop a tag that is already there.
     if audio.len() > 10 && &audio[..3] == b"ID3" {
         let n = audio[6..10].iter().fold(0usize, |a, b| (a << 7) | (*b as usize & 0x7F));
@@ -827,12 +881,14 @@ fn tag_mp3(path: &std::path::Path, title: &str, artist: &str, art: Option<Vec<u8
     out.extend_from_slice(&audio);
     if let Err(e) = std::fs::write(path, out) {
         log::w("Offline", format!("couldn't add the song's name to the copy: {e}"));
+        return false;
     }
+    true
 }
 
 /// Writes the song's name, artist and cover into an .m4a file, so phones and players show them.
-fn tag_m4a(path: &std::path::Path, title: &str, artist: &str, art: Option<Vec<u8>>) {
-    let Ok(mut tag) = mp4ameta::Tag::read_from_path(path) else { return };
+fn tag_m4a(path: &std::path::Path, title: &str, artist: &str, art: Option<Vec<u8>>) -> bool {
+    let Ok(mut tag) = mp4ameta::Tag::read_from_path(path) else { return false };
     tag.set_title(title);
     tag.set_artist(artist);
     match art {
@@ -842,7 +898,9 @@ fn tag_m4a(path: &std::path::Path, title: &str, artist: &str, art: Option<Vec<u8
     }
     if let Err(e) = tag.write_to_path(path) {
         log::w("Offline", format!("couldn't add the song's name to the copy: {e}"));
+        return false;
     }
+    true
 }
 
 impl OfflineSource for OfflineStore {
@@ -891,11 +949,14 @@ impl OfflineSource for OfflineStore {
     }
 }
 
-/// Test of the file names (`--nametest`): opens the saved songs (which renames old ones) and lists
-/// them. Run it with LOCALAPPDATA and USERPROFILE set to a folder with copies.
+/// Test of the saved files (`--nametest`): opens the saved songs (which renames old ones), makes
+/// them .mp3 with the names inside, and lists them. Run it with LOCALAPPDATA and USERPROFILE set to a folder with copies.
 pub fn name_test() -> String {
     let s = offline();
-    let mut l: Vec<String> = s.inner.lock().unwrap().items.values().map(|i| format!("{} | {} | {}", i.file, i.art_file.as_deref().unwrap_or("no cover"), s.dir().join(&i.file).exists())).collect();
+    s.tag_old();
+    s.convert_old();
+    s.tag_old();
+    let mut l: Vec<String> = s.inner.lock().unwrap().items.values().map(|i| format!("{} | {} | {} | tagged {}", i.file, i.art_file.as_deref().unwrap_or("no cover"), s.dir().join(&i.file).exists(), i.tagged)).collect();
     l.sort();
     format!("folder: {}\n{}", s.dir().display(), l.join("\n"))
 }
